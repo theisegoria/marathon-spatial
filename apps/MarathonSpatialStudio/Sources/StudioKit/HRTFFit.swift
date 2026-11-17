@@ -78,3 +78,12 @@ public struct HRTFFit: Sendable, Equatable {
         }
     }
 }
+
+extension HRTFFit {
+    /// The finished test as the project records it.
+    public func record(date: Date? = nil) -> HRTFFitRecord? {
+        guard let best else { return nil }
+        return HRTFFitRecord(method: .roundRobin, winner: best, trials: answeredCount, candidates: candidates,
+                             runnerUp: scores.dropFirst().first?.set, date: date)
+    }
+}

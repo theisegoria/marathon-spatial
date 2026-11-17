@@ -15,8 +15,11 @@
 #include "Dsp.hpp"
 #include "Crosstalk.hpp"
 #include "Fft.hpp"
+#include "HeadLatency.hpp"
 #include "Speakers.hpp"
+#include "SpeakerCorrection.hpp"
 #include "marathon_spatial/marathon_spatial_bass.h"
+#include "marathon_spatial/marathon_spatial_dynamics.h"
 #include "hrtf/HrtfSet.hpp"
 
 namespace mspatial::core {
@@ -99,6 +102,13 @@ struct HrtfVoice {
     } taps[MS_MAX_REFLECTION_TAPS];
 };
 
+// Source extent: a wide source spreads part of itself over this many decorrelated virtual points, each a velvet-noise filter
+// reading kExtentHistory frames back at most.
+inline constexpr std::uint32_t kExtentPoints = 4;
+inline constexpr std::uint32_t kExtentTaps = 16;
+inline constexpr std::uint32_t kExtentHistory = 512;
+inline constexpr float kExtentBlur = 0.5f;  // Each point is blurred to a cap this fraction of the source's half-width.
+
 struct RenderSource {
     enum class State : std::uint32_t { Idle, Playing, Stopping, Tail } state;
     BufferObject* buffer;
@@ -137,6 +147,11 @@ struct RenderSource {
     float peak;
     float speakerGain[kMaxSpeakers];  // Last panning gains on a speaker layout.
     bool haveSpeakerGain;
+    // Source extent: the gains and encodings of the last block, and the input history the decorrelators read.
+    float* extentHistory;             // [kExtentHistory + B]: older frames first.
+    float extentCentre;               // Gain on the point at the centre: 1 for a point source.
+    float extentSpread;               // Gain on each spread point: 0 for a point source.
+    float extentEncode[kExtentPoints][kMaxChannels];
 };
 
 struct RenderBed {
@@ -189,6 +204,16 @@ struct SourcePublished {
 
 }  // namespace mspatial::core
 
+namespace mspatial::core {
+// The headphone correction as designed on the control side: up to 16 biquads and a preamp gain.
+struct OutputEqDesign {
+    Biquad stages[16];
+    uint32_t count{};
+    float gain{1.0f};
+    bool on{};
+};
+}  // namespace mspatial::core
+
 struct ms_engine {
     using Snapshotted = mspatial::core::TripleIndex;
     ms_engine_desc desc{};
@@ -225,6 +250,8 @@ struct ms_engine {
     // The parameters of the canceller in use, so a new HRTF set re-designs it on the new head. Control side.
     bool crosstalkKnown{};
     ms_crosstalk_params crosstalkParams{};
+    std::uint64_t crosstalkMeasured{};  // The measured time of the position crosstalkParams follows, kept for a re-design.
+    mspatial::core::SpeakerPlant crosstalkSpeakers{};  // Calibrated speaker paths the canceller is designed on (off: ideal speakers).
     std::vector<std::unique_ptr<mspatial::core::SpeakerLayout>> heldLayouts;  // Freed when the render side retires them.
     const mspatial::core::SpeakerLayout* currentLayout{};
 
@@ -236,7 +263,11 @@ struct ms_engine {
     mspatial::core::ListenerSnapshot snapListener[3];
     mspatial::core::SpscRing<mspatial::core::Command> commands;
     mspatial::core::SpscRing<mspatial::core::Retired> retired;
-    std::atomic<std::uint64_t> headPacked{0};
+    // Head orientation with its sensor time (HeadLatency.hpp): written by any control thread, read once per block without a lock.
+    mspatial::core::HeadPoseChannel headPose;
+    mspatial::core::HeadPredictionSettings prediction;
+    mspatial::core::HeadLatencyStats headLatency, cancellerLatency;
+    std::atomic<float> fallbackLatency{0.0f};  // Seconds after the buffer, for render calls without timing.
     mspatial::core::AtomicStats stats;
     mspatial::core::Aligned<mspatial::core::SourcePublished> published;
 
@@ -250,6 +281,7 @@ struct ms_engine {
     mspatial::core::Aligned<mspatial::core::HrtfVoice> voices;
     mspatial::core::Aligned<std::uint32_t> freeVoices;
     std::uint32_t freeVoiceCount{};
+    mspatial::core::Aligned<float> extentMemory;
     mspatial::core::Aligned<float> voiceMemory, pullMemory, busMemory, scratch, shMix, shInput, shFdlRe, shFdlIm;
     mspatial::core::Aligned<float> crossfadeRamp;
     mspatial::core::Aligned<std::uint32_t> ranking;
@@ -276,6 +308,11 @@ struct ms_engine {
     const mspatial::core::CrosstalkFilter* retiringCrosstalk{};
     bool crosstalkFade{}, crosstalkFed{};
     std::uint32_t crosstalkHead{}, crosstalkPartitions{};
+    // A crossfade over several blocks (CrosstalkFilter::fadeBlocks): blocks done of the total, and a filter (or off) that arrived during
+    // it, waiting for it to finish.
+    std::uint32_t crosstalkFadeDone{}, crosstalkFadeTotal{1};
+    const mspatial::core::CrosstalkFilter* pendingCrosstalk{};
+    bool crosstalkPending{};
     mspatial::core::Aligned<float> crosstalkWindow, crosstalkFdlRe, crosstalkFdlIm, crosstalkOut;
     // Bass management (2.1): fourth-order Linkwitz-Riley, each half two Butterworth stages. Render side; bassSet is the control side's.
     bool bass{}, bassSet{};
@@ -287,11 +324,29 @@ struct ms_engine {
     std::unique_ptr<ms_virtual_bass, VirtualBassDeleter> virtualBass;
     std::atomic<bool> virtualBassOn{false};
     bool virtualBassRan{};
+    // Output dynamics and the loudness meter on the finished channels (Dynamics.cpp). Made with the engine; off until set.
+    struct DynamicsDeleter { void operator()(ms_dynamics* d) const noexcept { ms_dynamics_destroy(d); } };
+    std::unique_ptr<ms_dynamics, DynamicsDeleter> dynamics;
+    // Headphone correction: designed on the control side under a sequence lock, copied by the render side between blocks.
+    std::atomic<uint32_t> outputEqSequence{0};
+    mspatial::core::OutputEqDesign outputEqPending;
+    uint32_t outputEqSeen{0};
+    mspatial::core::OutputEqDesign outputEq;
+    mspatial::core::Biquad outputEqState[2][16];
+    mspatial::core::SpeakerCorrectionStage speakerCorrection;  // Per-speaker calibration (SpeakerCal.cpp); off until set.
     mspatial::core::Aligned<float> subMix;
     float limiterGain{1.0f};
     float airTable[2]{};   // Shelf gains in dB per metre
     std::uint64_t opForward{}, opInverse{}, opSpectrum{}, opReal{}, opUpdates{};
     mspatial::core::Quat headFrom;
+    // Head latency, render side: the last pose read, the timing given for the next render call, and the current call's timing:
+    // its host time, the frame the caller's buffer starts at, and seconds from the call to that frame reaching the ear.
+    mspatial::core::HeadPoseSample lastPose;
+    std::uint64_t timingRender{}, timingOutput{};
+    std::uint32_t timingLatencyFrames{};
+    bool timingSet{};
+    std::uint64_t callRender{}, callFirstFrame{};
+    double callEar{};
     mspatial::core::Vec3 right{1, 0, 0}, up{0, 1, 0}, back{0, 0, 1};
     const mspatial::core::ListenerSnapshot* listener{};
     const mspatial::core::SourceSnapshot* frameSources{};

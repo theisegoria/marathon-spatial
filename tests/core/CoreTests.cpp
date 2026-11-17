@@ -180,7 +180,11 @@ double sphereDb(double rho, double cosAngle, double hz, double radius = kRadius)
     return 10.0 * std::log10(re * re + im * im);
 }
 
-std::string dataPath(const char* name) { return std::string(MS_DATA_DIR) + "/" + name; }
+// MS_TEST_HRTF_DIR, as in the catalogue tests, points at real packs when this checkout holds only LFS pointers.
+std::string dataPath(const char* name) {
+    const char* dir = std::getenv("MS_TEST_HRTF_DIR");
+    return std::string(dir && *dir ? dir : MS_DATA_DIR) + "/" + name;
+}
 
 ms_hrtf* gSphere = nullptr;
 std::vector<std::pair<std::string, ms_hrtf*>> gMeasured;
@@ -706,7 +710,10 @@ void testAmbisonics() {
         std::printf("  order %u bed against direct: worst ILD difference %.2f dB, worst ITD difference under 1 kHz %.1f us\n", order, worstIld, worstItd);
         // Limits from what a truncated order can hold: first order cannot carry ITD past about 600 Hz, and the rigid sphere's
         // bright spot at exactly 90 degrees is a sharp feature that takes order 5 to resolve.
-        CHECK(worstIld < (order == 1 ? 9.0 : order == 3 ? 5.0 : 2.5), "order %u ILD %f", order, worstIld);
+        // Since MagLS (17 Nov 2026) the worst case is the far ear at exactly 90 degrees above the cut-on: a magnitude fit at a
+        // truncated order smooths the bright spot away, so the bed reads up to about 5 dB more lateral there (every other
+        // azimuth stays within about 0.6 dB). This is the known contralateral limit of MagLS.
+        CHECK(worstIld < (order == 1 ? 9.0 : order == 3 ? 6.0 : 4.0), "order %u ILD %f", order, worstIld);
         if (order > 1) CHECK(worstItd < (order == 3 ? 15.0 : 5.0), "order %u ITD %f", order, worstItd);
     }
 
@@ -2670,13 +2677,15 @@ void testCrosstalk() {
                     "cross-feed %.0f dB\n", span, with, without, worstBoost, outside, leak);
         CHECK(with > 20.0 && with - without > 12.0, "span %g: %g dB against %g", span, with, without);
         CHECK(worstBoost < params.max_boost_db + 6.5, "span %g gains %g dB", span, worstBoost);  // The cap, and at most 6 dB of correction.
-        CHECK(outside < 1.0 && leak < -30.0, "span %g: out of band %g dB from plain stereo, cross-feed %g dB", span, outside, leak);
+        // -28 dB since 17 Nov 2026: the regulariser is one constant (no edge tightening, which resembles US 11778383), and the
+        // filter's truncation leaves about -29 dB of cross-feed an octave out of band at narrow spans, far below audibility.
+        CHECK(outside < 1.0 && leak < -28.0, "span %g: out of band %g dB from plain stereo, cross-feed %g dB", span, outside, leak);
     }
     // The robust design holds where the head actually is: a canceller fitted over a cross of positions 3 cm around the centre, against one
     // fitted to the centre alone, both heard with the head moved.
     ms_crosstalk_params_default(&params);
     ms_crosstalk_params point = params;
-    point.robust_radius_m = 0.0f;
+    point.robust_radius_m = point.robust_yaw_degrees = point.robust_height_m = 0.0f;
     const auto robust = core::designCrosstalk(params, kRate, 128, kSpeed), sharp = core::designCrosstalk(point, kRate, 128, kSpeed);
     double robustWorst = INFINITY, sharpWorst = INFINITY;
     for (const auto& [x, z] : {std::pair{0.03f, 0.0f}, std::pair{-0.04f, 0.0f}, std::pair{0.0f, 0.06f}, std::pair{0.0f, -0.05f}}) {
@@ -2742,8 +2751,8 @@ void testCrosstalk() {
     CHECK(ms_engine_set_crosstalk(refused, &params) == MS_ERR_INVALID_ARGUMENT, "and so through the API");
     ms_engine_destroy(refused);
 
-    // The render path: the engine's output equals the plain render through the four filters offline, from the second block on (the first
-    // crosses over from plain stereo, as any change of filter does).
+    // The render path: the engine's output equals the plain render through the four filters offline, once the crossover from plain
+    // stereo (crossfade_blocks blocks, as any change of filter takes) is done.
     ms_crosstalk_params_default(&params);
     params.head_x_m = 0.05f;  // Off centre, so the filters are not symmetric.
     const std::uint32_t frames = 9600;
@@ -2751,7 +2760,7 @@ void testCrosstalk() {
     // The engine designs on its HRTF set, here the sphere set.
     const auto filter = core::designCrosstalk(params, kRate, 128, kSpeed, reinterpret_cast<const hrtf::HrtfSet*>(gSphere));
     double worst = 0.0, peak = 0.0;
-    for (std::uint32_t t = 128; t < frames; ++t) {
+    for (std::uint32_t t = 128 * params.crossfade_blocks; t < frames; ++t) {
         double out[2] = {0.0, 0.0};
         for (int s = 0; s < 2; ++s)
             for (std::uint32_t k = 0; k < filter->taps && k <= t; ++k)
@@ -2761,10 +2770,10 @@ void testCrosstalk() {
     }
     std::printf("  render path against offline filtering: worst error %.2e of a %.2e peak\n", worst, peak);
     CHECK(peak > 0.0 && worst < 1e-4 * peak + 1e-7, "render path differs by %g", worst);
-    // Switched off, the master is exactly the plain render again from the next block boundary on.
+    // Switched off, the master is exactly the plain render again once the crossover after the next block boundary is done.
     const Render off = crosstalkRender({-2, 0, -1}, &params, frames, 4800);
     bool same = true;
-    for (std::uint32_t t = 4992; t < frames; ++t) same = same && off.l[t] == dry.l[t] && off.r[t] == dry.r[t];
+    for (std::uint32_t t = 4864 + 128 * params.crossfade_blocks; t < frames; ++t) same = same && off.l[t] == dry.l[t] && off.r[t] == dry.r[t];
     CHECK(same, "switching the canceller off returns the plain render");
     // Speaker layouts have no use for it.
     ms_speaker_layout layout;
@@ -2777,6 +2786,227 @@ void testCrosstalk() {
     ms_crosstalk_params_default(&params);
     CHECK(ms_engine_set_crosstalk(e, &params) == MS_ERR_UNSUPPORTED, "a speaker layout refuses the canceller");
     ms_engine_destroy(e);
+}
+
+// The 17 Nov 2026 robustness grid (375 heads: +-10 cm across and back, +-10 degrees of turn, +-5 cm of height), the desk image source, and
+// crossfaded filter changes. Simulation on the spherical plant (and the measured sets when they load); not a listening test.
+void testCrosstalkRobustness() {
+    gTest = "crosstalk robustness";
+    const auto* sphereSet = reinterpret_cast<const hrtf::HrtfSet*>(gSphere);
+    const auto line = [](const char* label, const core::CrosstalkGridSummary& g) {
+        std::printf("  %-26s centre %5.1f dB, median %5.1f, worst head %5.1f, worst band %5.1f; ITD error median %3.0f us worst %3.0f; "
+                    "IACC error median %.3f worst %.3f\n", label, g.centreMeanDb, g.medianMeanDb, g.worstMeanDb, g.worstBandDb, g.medianItdErrorUs,
+                    g.worstItdErrorUs, g.medianIaccError, g.worstIaccError);
+    };
+    // Floors from the first run (sphere plant, 48 kHz), a few tenths under: centre, median and worst head of the default design.
+    struct Floor { float span; double centre, median, worst, itd, iacc; };
+    for (const Floor& floor : {Floor{10.0f, 29.2, 9.4, 3.2, 100.0, 0.12}, Floor{15.0f, 28.7, 8.3, 3.9, 105.0, 0.09}, Floor{30.0f, 26.0, 8.1, 4.7, 225.0, 0.09}}) {
+        ms_crosstalk_params params;
+        ms_crosstalk_params_default(&params);
+        params.speaker_span_degrees = floor.span;
+        ms_crosstalk_params cross = params;  // The design before 17 Nov: the x/z cross alone.
+        cross.robust_yaw_degrees = cross.robust_height_m = 0.0f;
+        const auto robust = core::designCrosstalk(params, kRate, 128, kSpeed), old = core::designCrosstalk(cross, kRate, 128, kSpeed);
+        CHECK(robust && old, "span %g designs", floor.span);
+        if (!robust || !old) continue;
+        const auto none = core::evaluateCrosstalkGrid(nullptr, params, kRate, kSpeed);
+        const auto before = core::evaluateCrosstalkGrid(old.get(), params, kRate, kSpeed);
+        const auto after = core::evaluateCrosstalkGrid(robust.get(), params, kRate, kSpeed);
+        std::printf("  span %.0f, %d heads:\n", floor.span, after.points);
+        line("plain stereo", none);
+        line("x/z cross (before)", before);
+        line("cross + yaw + height", after);
+        std::printf("  worst band per third octave (200 Hz .. 6.3 kHz):");
+        for (int b = 0; b < core::kCrosstalkBands; ++b) std::printf(" %.0f", after.bandWorstDb[b]);
+        std::printf("\n");
+        CHECK(after.centreMeanDb > floor.centre && after.medianMeanDb > floor.median && after.worstMeanDb > floor.worst,
+              "span %g: centre %g, median %g, worst %g dB", floor.span, after.centreMeanDb, after.medianMeanDb, after.worstMeanDb);
+        CHECK(after.medianItdErrorUs < floor.itd && after.medianIaccError < floor.iacc, "span %g: ITD %g us, IACC %g", floor.span, after.medianItdErrorUs,
+              after.medianIaccError);
+        CHECK(after.worstMeanDb >= before.worstMeanDb - 0.05 && after.medianMeanDb > before.medianMeanDb - 2.0 && after.centreMeanDb > before.centreMeanDb - 2.0,
+              "span %g: the robust set keeps the worst case (%g against %g) within 2 dB of the median (%g against %g)", floor.span, after.worstMeanDb,
+              before.worstMeanDb, after.medianMeanDb, before.medianMeanDb);
+        CHECK(after.medianItdErrorUs < none.medianItdErrorUs && after.medianMeanDb > none.medianMeanDb + 3.0, "span %g: better than plain stereo", floor.span);
+    }
+    // On each measured set, designed and heard on it: the robust set never loses the worst case.
+    for (const auto& [name, handle] : gMeasured) {
+        const auto* set = reinterpret_cast<const hrtf::HrtfSet*>(handle);
+        ms_crosstalk_params params;
+        ms_crosstalk_params_default(&params);
+        ms_crosstalk_params cross = params;
+        cross.robust_yaw_degrees = cross.robust_height_m = 0.0f;
+        const auto robust = core::designCrosstalk(params, kRate, 128, kSpeed, set), old = core::designCrosstalk(cross, kRate, 128, kSpeed, set);
+        const auto before = core::evaluateCrosstalkGrid(old.get(), params, kRate, kSpeed, set);
+        const auto after = core::evaluateCrosstalkGrid(robust.get(), params, kRate, kSpeed, set);
+        std::printf("  %s, span 15:\n", name.c_str());
+        line("x/z cross (before)", before);
+        line("cross + yaw + height", after);
+        CHECK(after.worstMeanDb >= before.worstMeanDb - 0.05 && after.medianMeanDb > before.medianMeanDb - 2.0, "%s: worst %g against %g, median %g against %g",
+              name.c_str(), after.worstMeanDb, before.worstMeanDb, after.medianMeanDb, before.medianMeanDb);
+    }
+    // The desk: playback over a hard desk 10 cm under the speakers, heard by a canceller designed with the desk in its plant and by one
+    // without.
+    {
+        ms_crosstalk_params desk;
+        ms_crosstalk_params_default(&desk);
+        desk.desk_height_m = 0.10f;
+        desk.desk_reflection = 0.7f;
+        ms_crosstalk_params bare = desk;
+        bare.desk_height_m = 0.0f;
+        const auto withDesk = core::designCrosstalk(desk, kRate, 128, kSpeed), without = core::designCrosstalk(bare, kRate, 128, kSpeed);
+        const auto measuredDesk = core::designCrosstalk(desk, kRate, 128, kSpeed, sphereSet);
+        CHECK(withDesk && without && measuredDesk, "desk designs");
+        if (withDesk && without && measuredDesk) {
+            const auto a = core::evaluateCrosstalk(withDesk.get(), desk, kRate, kSpeed), b = core::evaluateCrosstalk(without.get(), desk, kRate, kSpeed);
+            const auto ga = core::evaluateCrosstalkGrid(withDesk.get(), desk, kRate, kSpeed), gb = core::evaluateCrosstalkGrid(without.get(), desk, kRate, kSpeed);
+            const auto ma = core::evaluateCrosstalk(measuredDesk.get(), desk, kRate, kSpeed, sphereSet);
+            const auto mb = core::evaluateCrosstalk(core::designCrosstalk(bare, kRate, 128, kSpeed, sphereSet).get(), desk, kRate, kSpeed, sphereSet);
+            std::printf("  desk 10 cm under, reflection 0.7: at the centre %5.1f dB designed with it, %5.1f without (worst band %5.1f against %5.1f; "
+                        "ITD error %3.0f against %3.0f us); grid median %5.1f against %5.1f; on the sphere set %5.1f against %5.1f\n", a.meanDb, b.meanDb,
+                        a.worstBandDb, b.worstBandDb, a.itdErrorUs, b.itdErrorUs, ga.medianMeanDb, gb.medianMeanDb, ma.meanDb, mb.meanDb);
+            // A desk image sits only about 18 degrees below its speaker, so it scales the plant almost as a whole and the inverse is
+            // mostly unchanged: the gain is a couple of decibels where the design is for, none on the grid (17 Nov run: +2.4 dB at the
+            // centre, +1.9 on the sphere set, grid median -0.1).
+            CHECK(a.meanDb > b.meanDb + 1.5 && ma.meanDb > mb.meanDb + 1.0 && ga.medianMeanDb > gb.medianMeanDb - 0.5, "the desk in the plant helps: %g against %g, "
+                  "grid %g against %g, sphere set %g against %g", a.meanDb, b.meanDb, ga.medianMeanDb, gb.medianMeanDb, ma.meanDb, mb.meanDb);
+            ms_crosstalk_params refused = desk;
+            refused.desk_reflection = 1.0f;
+            CHECK(!core::designCrosstalk(refused, kRate, 128, kSpeed), "a reflection coefficient past 0.95 is refused");
+        }
+    }
+    // Design time per update, the budget for following a head: the median of five, on the sphere and on the sphere set (what an engine
+    // with an HRTF set runs).
+    {
+        ms_crosstalk_params params;
+        ms_crosstalk_params_default(&params);
+        for (const auto* set : {static_cast<const hrtf::HrtfSet*>(nullptr), sphereSet}) {
+            std::vector<double> ms;
+            for (int i = 0; i < 5; ++i) {
+                const auto start = std::chrono::steady_clock::now();
+                const auto f = core::designCrosstalk(params, kRate, 128, kSpeed, set);
+                ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            }
+            std::sort(ms.begin(), ms.end());
+            std::printf("  design per update (%s, 9 heads): %.1f ms median, %.1f ms slowest of five\n", set ? "sphere set" : "spherical model", ms[2], ms[4]);
+            CHECK(ms[2] < 250.0, "a design takes %g ms", ms[2]);
+        }
+    }
+    // A head moving 20 cm across mid-tone: the change of canceller crosses over without a click. A 300 Hz tone, so anything above 2 kHz
+    // in the output is the change itself, against an offline hard switch between the same two filters.
+    {
+        const std::uint32_t frames = 9600, swap = 4800;
+        std::vector<float> tone(frames);
+        for (std::uint32_t t = 0; t < frames; ++t) tone[t] = 0.3f * static_cast<float>(std::sin(2.0 * M_PI * 300.0 * t / kRate));
+        const auto render = [&](const ms_crosstalk_params* from, const ms_crosstalk_params* to, Render& out) {
+            ms_engine* e = makeEngine(gSphere);
+            ms_buffer b;
+            ms_source s;
+            OK(ms_buffer_create(e, tone.data(), tone.size(), 1, kRate, &b));
+            OK(ms_source_create(e, &s));
+            const ms_source_params p = plainParams({-2, 0, -1});
+            OK(ms_source_set_params(e, s, &p));
+            OK(ms_source_set_buffer(e, s, b, 0, 0));
+            OK(ms_source_play(e, s, 0));
+            if (from) OK(ms_engine_set_crosstalk(e, from));
+            OK(ms_engine_commit(e));
+            out.l.resize(frames);
+            out.r.resize(frames);
+            ms_engine_render(e, out.l.data(), out.r.data(), swap);
+            if (to) OK(ms_engine_set_crosstalk(e, to));
+            OK(ms_engine_commit(e));
+            ms_engine_render(e, out.l.data() + swap, out.r.data() + swap, frames - swap);
+            ms_engine_destroy(e);
+        };
+        // Two second-order Butterworth high-passes at 2 kHz, then the peak over a range, relative to the output's peak.
+        const auto highPeak = [](const std::vector<float>& x, std::uint32_t from, std::uint32_t to) {
+            const double w = std::tan(M_PI * 2000.0 / kRate), k = 1.0 / (1.0 + std::sqrt(2.0) * w + w * w);
+            const double b0 = k, b1 = -2.0 * k, a1 = 2.0 * (w * w - 1.0) * k, a2 = (1.0 - std::sqrt(2.0) * w + w * w) * k;
+            std::vector<double> y(x.begin(), x.end());
+            for (int stage = 0; stage < 2; ++stage) {
+                double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+                for (double& v : y) {
+                    const double out = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+                    x2 = x1, x1 = v, y2 = y1, y1 = out, v = out;
+                }
+            }
+            double peak = 0.0, high = 0.0;
+            for (float v : x) peak = std::max(peak, static_cast<double>(std::fabs(v)));
+            for (std::uint32_t t = from; t < to; ++t) high = std::max(high, std::fabs(y[t]));
+            return 20.0 * std::log10(high / peak);
+        };
+        ms_crosstalk_params left, right;
+        ms_crosstalk_params_default(&left);
+        left.head_x_m = -0.10f;
+        right = left;
+        right.head_x_m = 0.10f;
+        Render dry, faded, single;
+        render(nullptr, nullptr, dry);
+        render(&left, &right, faded);
+        ms_crosstalk_params leftOne = left, rightOne = right;
+        leftOne.crossfade_blocks = rightOne.crossfade_blocks = 1;
+        render(&leftOne, &rightOne, single);
+        // The hard switch offline, on the sphere set the engine designs on.
+        const auto a = core::designCrosstalk(left, kRate, 128, kSpeed, sphereSet), b = core::designCrosstalk(right, kRate, 128, kSpeed, sphereSet);
+        std::vector<float> hard(frames);
+        const std::uint32_t at = swap - swap % 128 + 128;  // The engine's change lands on the next block boundary.
+        for (std::uint32_t t = 0; t < frames; ++t) {
+            const core::CrosstalkFilter& f = t < at ? *a : *b;
+            double v = 0.0;
+            for (std::uint32_t k = 0; k < f.taps && k <= t; ++k) v += f.impulse[0][0][k] * static_cast<double>(dry.l[t - k]) + f.impulse[0][1][k] * static_cast<double>(dry.r[t - k]);
+            hard[t] = static_cast<float>(v);
+        }
+        const double steady = highPeak(faded.l, 3000, 4500), clickFaded = highPeak(faded.l, swap - 256, swap + 1024);
+        const double clickSingle = highPeak(single.l, swap - 256, swap + 1024), clickHard = highPeak(hard, swap - 256, swap + 1024);
+        std::printf("  head 20 cm across mid-tone, above 2 kHz relative to the peak: steady %.1f dB; change crossed over in 4 blocks %.1f dB, in 1 block "
+                    "%.1f dB, hard switch %.1f dB\n", steady, clickFaded, clickSingle, clickHard);
+        CHECK(clickFaded < -60.0 && clickFaded < clickSingle && clickSingle < clickHard - 6.0, "click: %g dB faded, %g in one block, %g hard", clickFaded,
+              clickSingle, clickHard);
+    }
+    // Changes arriving during a crossfade wait for it, the newest replacing any waiting; the engine settles on the last one exactly.
+    {
+        const std::uint32_t frames = 9600;
+        const Render dry = crosstalkRender({-2, 0, -1}, nullptr, frames);
+        ms_engine* e = makeEngine(gSphere);
+        std::vector<float> noise(frames);
+        std::mt19937 rng(17);
+        std::normal_distribution<float> normal(0.0f, 0.1f);
+        for (float& v : noise) v = normal(rng);
+        ms_buffer b;
+        ms_source s;
+        OK(ms_buffer_create(e, noise.data(), noise.size(), 1, kRate, &b));
+        OK(ms_source_create(e, &s));
+        const ms_source_params sp = plainParams({-2, 0, -1});
+        OK(ms_source_set_params(e, s, &sp));
+        OK(ms_source_set_buffer(e, s, b, 0, 0));
+        OK(ms_source_play(e, s, 0));
+        Render out;
+        out.l.resize(frames);
+        out.r.resize(frames);
+        ms_crosstalk_params p;
+        ms_crosstalk_params_default(&p);
+        std::uint32_t done = 0;
+        for (float x : {-0.06f, 0.0f, 0.04f, 0.08f}) {
+            p.head_x_m = x;
+            OK(ms_engine_set_crosstalk(e, &p));
+            OK(ms_engine_commit(e));
+            ms_engine_render(e, out.l.data() + done, out.r.data() + done, 128);
+            done += 128;
+        }
+        ms_engine_render(e, out.l.data() + done, out.r.data() + done, frames - done);
+        ms_engine_destroy(e);
+        const auto last = core::designCrosstalk(p, kRate, 128, kSpeed, sphereSet);
+        double worst = 0.0, peak = 0.0;
+        for (std::uint32_t t = 4096; t < frames; ++t) {
+            double v[2] = {0.0, 0.0};
+            for (int sp2 = 0; sp2 < 2; ++sp2)
+                for (std::uint32_t k = 0; k < last->taps && k <= t; ++k)
+                    v[sp2] += last->impulse[sp2][0][k] * static_cast<double>(dry.l[t - k]) + last->impulse[sp2][1][k] * static_cast<double>(dry.r[t - k]);
+            worst = std::max({worst, std::fabs(out.l[t] - v[0]), std::fabs(out.r[t] - v[1])});
+            peak = std::max(peak, std::fabs(v[0]));
+        }
+        std::printf("  four changes a block apart: settles on the last, worst error %.2e of a %.2e peak\n", worst, peak);
+        CHECK(peak > 0.0 && worst < 1e-4 * peak + 1e-7, "settled render differs by %g", worst);
+    }
 }
 
 }  // namespace
@@ -2834,6 +3064,7 @@ int main(int argumentCount, char** arguments) {
     run("device channels", testDeviceChannels);
     run("crosstalk", testCrosstalk);
     run("crosstalk measured", testCrosstalkMeasured);
+    run("crosstalk robustness", testCrosstalkRobustness);
     run("moving source", testMovingSourceStaysClean);
     run("voice overflow", testVoiceOverflow);
     run("master gain", testMasterGain);

@@ -4,8 +4,10 @@
 // returns boxes only, so nothing estimates which way anyone faces. Frames are looked at and dropped; nothing is kept.
 #import <AVFoundation/AVFoundation.h>
 #import <Vision/Vision.h>
+#import <CoreMedia/CoreMedia.h>
 
 #include <algorithm>
+#include <mach/mach_time.h>
 #include <cmath>
 #include <vector>
 #include <chrono>
@@ -24,6 +26,9 @@ struct State {
     double seenAt = -1.0;  // CACurrentMediaTime of the last person seen.
     ms_head_tracker_config config{};
     double lastFrame = 0.0;
+    // When the smoothed position was measured, in host ticks (mach_absolute_time): the frame's capture time less the smoothing's lag.
+    std::uint64_t measuredAt = 0;
+    CMClockRef clock = nullptr;  // The session's synchronizationClock, which every sample buffer's timestamp is on. Retained.
 };
 }  // namespace
 
@@ -55,12 +60,30 @@ struct State {
     if (ms_head_position_from_body(float(CGRectGetMidX(box)), float(box.size.width), s->config.horizontal_fov_degrees, s->config.body_width_m,
                                    &reading) != MS_OK)
         return;
+    // Capture time on the host clock: the buffer's presentation time is on the session's synchronizationClock (AVCaptureSession), taken
+    // to the host time clock by CMSyncConvertTime and to mach ticks by CMClockConvertHostTimeToSystemUnits.
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    std::uint64_t captured = 0;
+    if (CMTIME_IS_NUMERIC(pts)) {
+        if (s->clock) pts = CMSyncConvertTime(pts, s->clock, CMClockGetHostTimeClock());
+        captured = CMClockConvertHostTimeToSystemUnits(pts);
+    }
     std::lock_guard lock(s->mutex);
     const float a = s->head.valid && now - s->seenAt < kStaleSeconds ? s->config.smoothing : 1.0f;
     s->head.x_m += a * (reading.x_m - s->head.x_m);
     s->head.z_m += a * (reading.z_m - s->head.z_m);
     s->head.valid = 1;
     s->seenAt = now;
+    // An exponential average lags a steady movement by (1 - a) / a readings.
+    if (captured) {
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        const double lagSeconds = (1.0 - a) / a / s->config.frames_per_second;
+        const auto lag = static_cast<std::uint64_t>(lagSeconds * 1e9 * tb.denom / tb.numer);
+        s->measuredAt = captured > lag ? captured - lag : captured;
+    } else {
+        s->measuredAt = 0;
+    }
 }
 @end
 
@@ -89,6 +112,12 @@ bool configure(ms_head_tracker* t) {
     if (![session canAddOutput:output]) return false;
     [session addOutput:output];
     t->session = session;
+    {
+        CMClockRef clock = session.synchronizationClock;
+        std::lock_guard lock(t->state.mutex);
+        if (t->state.clock) CFRelease(t->state.clock);
+        t->state.clock = clock ? (CMClockRef)CFRetain(clock) : nullptr;
+    }
     t->configured = true;
     return true;
 }
@@ -111,7 +140,7 @@ ms_status ms_head_tracker_create(const ms_head_tracker_config* config, ms_head_t
     t->camera = camera;
     t->delegate = [[MSHeadTrackerDelegate alloc] init];
     t->delegate.state = &t->state;
-    t->queue = dispatch_queue_create("marathon.spatial.head-tracker", DISPATCH_QUEUE_SERIAL);
+    t->queue = dispatch_queue_create("spatial.head-tracker", DISPATCH_QUEUE_SERIAL);
     *tracker = t;
     return MS_OK;
 }
@@ -151,6 +180,7 @@ void ms_head_tracker_stop(ms_head_tracker* t) {
 void ms_head_tracker_destroy(ms_head_tracker* t) {
     if (!t) return;
     ms_head_tracker_stop(t);
+    if (t->state.clock) CFRelease(t->state.clock);
     delete t;
 }
 
@@ -162,6 +192,18 @@ void ms_head_tracker_get(const ms_head_tracker* t, ms_head_position* head) {
     std::lock_guard lock(s.mutex);
     *head = s.head;
     if (CACurrentMediaTime() - s.seenAt > kStaleSeconds) head->valid = 0;
+}
+
+void ms_head_tracker_get_at(const ms_head_tracker* t, ms_head_position* head, uint64_t* measured_host_time) {
+    if (measured_host_time) *measured_host_time = 0;
+    if (!head) return;
+    *head = ms_head_position{};
+    if (!t) return;
+    auto& s = const_cast<ms_head_tracker*>(t)->state;
+    std::lock_guard lock(s.mutex);
+    *head = s.head;
+    if (CACurrentMediaTime() - s.seenAt > kStaleSeconds) head->valid = 0;
+    if (measured_host_time && head->valid) *measured_host_time = s.measuredAt;
 }
 
 }  // extern "C"

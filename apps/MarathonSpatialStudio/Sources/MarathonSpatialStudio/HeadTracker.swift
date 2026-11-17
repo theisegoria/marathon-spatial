@@ -13,13 +13,16 @@ final class HeadTracker {
     func start(engine: SpatialEngine) {
         guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let q = motion?.attitude.quaternion else { return }
+            guard let motion else { return }
+            let q = motion.attitude.quaternion
+            // CMLogItem.timestamp: seconds since the device booted, the uptime clock mach_absolute_time counts in ticks.
+            let measured = HostTime.ticks(uptimeSeconds: motion.timestamp)
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.latest = q
                 let r = self.reference ?? q
                 self.reference = r
-                engine.setHeadOrientation(Self.engineOrientation(Self.relative(q, to: r)))
+                engine.setHeadOrientation(Self.engineOrientation(Self.relative(q, to: r)), sensorHostTime: measured)
             }
         }
     }

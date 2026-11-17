@@ -13,7 +13,7 @@ import PackageDescription
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let libraryRoot = URL(fileURLWithPath: "\(here)/../..").standardized.path
 // Everything but device output. StudioRender and its tests link only these, so they cannot open a device.
-let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics", "marathon_spatial_haptics", "marathon_spatial_bass"]
+let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics", "marathon_spatial_haptics", "marathon_spatial_bass", "marathon_spatial_loudness"]
 let spatialLibraries = renderLibraries + ["marathon_spatial_output"]
 let environment = ProcessInfo.processInfo.environment
 let buildDirectory = environment["MARATHON_SPATIAL_LIB_DIR"] ?? "\(libraryRoot)/build"
@@ -25,7 +25,7 @@ if !linked, environment["MARATHON_SPATIAL_REQUIRE_LINKED"] != nil {
     fatalError("Not found in \(searchDirectories): \(missing.map { "lib\($0).a" }.joined(separator: ", ")). Build the library first, see docs/BUILDING.md.")
 }
 
-// The DualSense adaptor (Tactile), when this library sits inside the Marathon repository: Studio then streams a haptic take's exact
+// The DualSense adaptor (Tactile), when a vendored copy of Tactile sits beside this library: Studio then streams a haptic take's exact
 // vibration to the pad over Bluetooth, as the game does. Without it, Feel on Controller uses Core Haptics only.
 // Scripts/link_tactile.sh writes .tactile/ from the vendored sources.
 let tactilePath = "\(here)/.tactile"
@@ -50,7 +50,7 @@ if linked {
     targets.append(.executableTarget(
         name: "MarathonSpatialStudio",
         dependencies: ["StudioKit", "StudioRender", "CStudioBridge"] + (tactile ? [.product(name: "Tactile", package: ".tactile")] : []),
-        swiftSettings: [.swiftLanguageMode(.v6), .define("MARATHON_SPATIAL_LINKED")] + (tactile ? [.define("MARATHON_TACTILE")] : []),
+        swiftSettings: [.swiftLanguageMode(.v6), .define("MARATHON_SPATIAL_LINKED")] + (tactile ? [.define("STUDIO_TACTILE")] : []),
         linkerSettings: [.unsafeFlags(linkFlags(spatialLibraries)), .linkedFramework("CoreAudio"), .linkedFramework("AVFoundation"), .linkedFramework("Vision"),
                          .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("QuartzCore"), .linkedFramework("CoreHaptics"), .linkedFramework("GameController")] + frameworks))
     targets.append(.testTarget(

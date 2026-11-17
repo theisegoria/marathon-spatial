@@ -9,6 +9,11 @@ public final class HeadTracker: @unchecked Sendable {
     private let queue = OperationQueue()
     private let engine: SpatialEngine
     private var reference: simd_quatf?
+    private let ticksPerNanosecond: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return Double(info.denom) / Double(info.numer)
+    }()
 
     public init(engine: SpatialEngine) {
         self.engine = engine
@@ -26,7 +31,9 @@ public final class HeadTracker: @unchecked Sendable {
             let attitude = simd_quatf(ix: Float(q.x), iy: Float(q.z), iz: Float(-q.y), r: Float(q.w))
             let origin = self.reference ?? attitude
             self.reference = origin
-            self.engine.setHeadOrientation(origin.inverse * attitude)
+            // CMLogItem.timestamp is seconds of uptime, the clock mach_absolute_time counts in ticks.
+            let ticks = UInt64(max(motion!.timestamp, 0) * 1e9 * self.ticksPerNanosecond)
+            self.engine.setHeadOrientation(origin.inverse * attitude, sensorHostTime: ticks)
         }
     }
 

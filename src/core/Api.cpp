@@ -10,6 +10,7 @@
 #include <string>
 
 #include "Engine.hpp"
+#include "marathon_spatial/marathon_spatial_speaker_cal.h"
 
 using namespace mspatial::core;
 using mspatial::hrtf::HrtfSet;
@@ -55,12 +56,13 @@ bool finite(ms_vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std:
 bool validParams(const ms_source_params& p) {
     const float values[] = {p.gain, p.pitch, p.pan, p.ref_distance, p.max_distance, p.rolloff, p.doppler, p.air_absorption, p.near_field,
                             p.directivity_alpha, p.directivity_sharpness, p.directivity_hf_db, p.highpass_hz, p.lowpass_hz,
-                            p.eq_low_db, p.eq_mid_db, p.eq_high_db};
+                            p.eq_low_db, p.eq_mid_db, p.eq_high_db, p.extent_degrees};
     for (const float v : values)
         if (!std::isfinite(v)) return false;
     for (const float g : p.send_gain)
         if (!std::isfinite(g)) return false;
     return finite(p.position) && finite(p.velocity) && finite(p.forward) && p.highpass_hz >= 0.0f && p.lowpass_hz >= 0.0f &&
+           p.extent_degrees >= 0.0f && p.extent_degrees <= 180.0f &&
            p.mode <= MS_SPATIAL_PAN && p.distance_model <= MS_DISTANCE_EXPONENTIAL;
 }
 
@@ -113,7 +115,10 @@ ms_status selectHrtf(ms_engine& e, HrtfSet* set) {
     }
     std::shared_ptr<const AmbisonicDecoder> decoder;
     if (e.C) {
-        decoder = chosen->decoder(e.desc.ambisonic_order, e.B);
+        const mspatial::core::DecoderMethod method = e.desc.binaural_decoder == MS_BINAURAL_DECODER_DEFAULT
+                                                         ? mspatial::core::DecoderMethod::MagLs
+                                                         : static_cast<mspatial::core::DecoderMethod>(e.desc.binaural_decoder);
+        decoder = chosen->decoder(e.desc.ambisonic_order, e.B, method);
         if (!decoder) {
             if (converted) return MS_ERR_UNSUPPORTED;
             ms_hrtf_release(asHandle(set));
@@ -186,6 +191,11 @@ void ms_crosstalk_params_default(ms_crosstalk_params* p) {
     p->robust_radius_m = 0.03f;
     p->equalize = 1;
     p->model_plant = 0;
+    // From the 17 Nov 2026 robustness grid (+-10 cm, +-10 degrees, +-5 cm): a better worst case at every span, within 0.7 dB of the median.
+    p->robust_yaw_degrees = 6.0f;
+    p->robust_height_m = 0.04f;
+    p->desk_reflection = 0.7f;
+    p->crossfade_blocks = 4;
 }
 
 ms_status ms_head_position_median(const ms_head_position* readings, uint32_t count, uint32_t minValid, ms_head_position* head) {
@@ -241,6 +251,10 @@ void ms_crosstalk_params_follow_head(ms_crosstalk_params* p, const ms_head_posit
 }
 
 ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* params) {
+    return ms_engine_set_crosstalk_at(engine, params, 0);
+}
+
+ms_status ms_engine_set_crosstalk_at(ms_engine* engine, const ms_crosstalk_params* params, uint64_t measuredHostTime) {
     if (!engine) return MS_ERR_INVALID_ARGUMENT;
     ms_engine& e = *engine;
     if (e.fixedLayout) return params && params->enabled ? MS_ERR_UNSUPPORTED : MS_OK;
@@ -249,23 +263,57 @@ ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* 
     if (params && params->enabled) {
         // On the listener's own HRTF set when one is chosen: the measured head, not the sphere.
         const mspatial::hrtf::HrtfSet* set = nullptr;
+        mspatial::core::SpeakerPlant speakers;
         {
             Guard guard(engine);
             set = params->model_plant ? nullptr : e.currentSet;
             if (set) ms_hrtf_retain(asHandle(const_cast<mspatial::hrtf::HrtfSet*>(set)));
+            speakers = e.crosstalkSpeakers;
         }
-        filter = mspatial::core::designCrosstalk(*params, e.rate, e.B, e.desc.speed_of_sound, set);
+        filter = mspatial::core::designCrosstalk(*params, e.rate, e.B, e.desc.speed_of_sound, set, &speakers);
         if (set) ms_hrtf_release(asHandle(const_cast<mspatial::hrtf::HrtfSet*>(set)));
         if (!filter || filter->partitions > e.crosstalkPartitions) return MS_ERR_INVALID_ARGUMENT;
+        filter->measuredHostTime = measuredHostTime;
     }
     Guard guard(engine);
     e.crosstalkKnown = filter != nullptr;
-    if (filter) e.crosstalkParams = *params;
+    if (filter) {
+        e.crosstalkParams = *params;
+        e.crosstalkMeasured = measuredHostTime;
+    }
     if (!filter && !e.currentCrosstalk) return MS_OK;
     e.currentCrosstalk = filter.get();
     if (filter) e.heldCrosstalk.push_back(std::move(filter));
     queue(e, CommandType::SetCrosstalk, 0, 0, 0, 0, 0.0, const_cast<mspatial::core::CrosstalkFilter*>(e.currentCrosstalk));
     return MS_OK;
+}
+
+ms_status ms_engine_set_crosstalk_speakers(ms_engine* engine, const ms_speaker_plant* plant) {
+    if (!engine) return MS_ERR_INVALID_ARGUMENT;
+    static_assert(MS_SPEAKER_CAL_GRID == mspatial::core::kSpeakerPlantGrid, "one calibration grid");
+    mspatial::core::SpeakerPlant speakers;
+    if (plant) {
+        for (int s = 0; s < 2; ++s) {
+            if (!(std::fabs(plant->delay_s[s]) <= 0.01f)) return MS_ERR_INVALID_ARGUMENT;
+            speakers.delaySeconds[s] = plant->delay_s[s];
+            for (uint32_t i = 0; i < MS_SPEAKER_CAL_GRID; ++i) {
+                if (!(std::fabs(plant->magnitude_db[s][i]) <= 6.0f)) return MS_ERR_INVALID_ARGUMENT;
+                speakers.magnitudeDb[s][i] = plant->magnitude_db[s][i];
+            }
+        }
+        speakers.on = true;
+    }
+    bool again = false;
+    ms_crosstalk_params redesign{};
+    uint64_t measured = 0;
+    {
+        Guard guard(engine);
+        engine->crosstalkSpeakers = speakers;
+        again = engine->crosstalkKnown && engine->currentCrosstalk;
+        redesign = engine->crosstalkParams;
+        measured = engine->crosstalkMeasured;
+    }
+    return again ? ms_engine_set_crosstalk_at(engine, &redesign, measured) : MS_OK;
 }
 
 ms_status ms_engine_set_speaker_layout(ms_engine* engine, const ms_speaker_layout* layout) {
@@ -374,6 +422,7 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
     const ms_engine_desc& d = *desc;
     if (!(d.sample_rate >= 8000.0f && d.sample_rate <= 192000.0f)) return MS_ERR_INVALID_ARGUMENT;
     if (d.block_frames != 64 && d.block_frames != 128 && d.block_frames != 256 && d.block_frames != 512) return MS_ERR_INVALID_ARGUMENT;
+    if (d.binaural_decoder > MS_BINAURAL_DECODER_MAGLS_COVARIANCE) return MS_ERR_INVALID_ARGUMENT;
     if (d.max_sources == 0 || d.max_sources > 8192 || d.max_buses == 0 || d.max_buses > 256 || d.max_buffers == 0 || d.max_beds > 256 ||
         d.ambisonic_order > kMaxOrder || !(d.speed_of_sound > 1.0f) || d.smoothing_seconds < 0.0f)
         return MS_ERR_INVALID_ARGUMENT;
@@ -385,6 +434,9 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
         ms_virtual_bass* virtualBass = nullptr;
         if (ms_virtual_bass_create(d.sample_rate, nullptr, &virtualBass) != MS_OK) return MS_ERR_OUT_OF_MEMORY;
         e.virtualBass.reset(virtualBass);
+        ms_dynamics* dynamics = nullptr;
+        if (ms_dynamics_create(d.sample_rate, kMaxSpeakers, &dynamics) != MS_OK) return MS_ERR_OUT_OF_MEMORY;
+        e.dynamics.reset(dynamics);
         e.desc = d;
         e.ticksToSeconds = static_cast<double>(timebase.numer) / timebase.denom * 1e-9;
         e.desc.max_hrtf_voices = std::min(d.max_hrtf_voices, d.max_sources);
@@ -453,10 +505,13 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
             e.crossfadeRamp[t] = s * s;
         }
         e.pullMemory.reset(static_cast<std::size_t>(d.max_sources) * (5ull * B + 32));
+        e.extentMemory.reset(static_cast<std::size_t>(d.max_sources) * (kExtentHistory + B));
         for (std::uint32_t i = 0; i < d.max_sources; ++i) {
             RenderSource& s = e.sources[i];
             s = RenderSource{};
             s.pull = e.pullMemory.data() + static_cast<std::size_t>(i) * (5ull * B + 32);
+            s.extentHistory = e.extentMemory.data() + static_cast<std::size_t>(i) * (kExtentHistory + B);
+            s.extentCentre = 1.0f;
             s.voice = nullptr;
             for (float& v : s.stageValue) v = NAN;
         }
@@ -508,7 +563,7 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
         for (std::uint32_t i = 0; i < std::max(d.max_beds, 1u); ++i) e.beds[i] = RenderBed{};
         e.smoothing = d.smoothing_seconds > 0.0f ? 1.0f - std::exp(-static_cast<float>(B) / (e.rate * d.smoothing_seconds)) : 1.0f;
         fitAirShelves(e);
-        ms_head_set_orientation(&e, ms_quat{0, 0, 0, 1});
+        ms_head_set_orientation_at(&e, ms_quat{0, 0, 0, 1}, 0);
         *engine = owned.release();
         return MS_OK;
     } catch (const std::bad_alloc&) {
@@ -684,6 +739,7 @@ void ms_hrtf_release(ms_hrtf* hrtf) {
 ms_status ms_engine_set_hrtf(ms_engine* engine, ms_hrtf* hrtf) {
     if (!engine || !hrtf) return MS_ERR_INVALID_ARGUMENT;
     ms_crosstalk_params redesign{};
+    std::uint64_t measured = 0;
     bool again = false;
     {
         Guard guard(engine);
@@ -694,9 +750,10 @@ ms_status ms_engine_set_hrtf(ms_engine* engine, ms_hrtf* hrtf) {
         }
         again = engine->crosstalkKnown && !engine->crosstalkParams.model_plant;
         redesign = engine->crosstalkParams;
+        measured = engine->crosstalkMeasured;
     }
     // A canceller designed on the old head is re-designed on the new one.
-    return again ? ms_engine_set_crosstalk(engine, &redesign) : MS_OK;
+    return again ? ms_engine_set_crosstalk_at(engine, &redesign, measured) : MS_OK;
 }
 
 ms_status ms_listener_set_pose(ms_engine* engine, ms_vec3 position, ms_vec3 velocity, ms_vec3 forward, ms_vec3 up) {
@@ -708,9 +765,69 @@ ms_status ms_listener_set_pose(ms_engine* engine, ms_vec3 position, ms_vec3 velo
 
 void ms_head_set_orientation(ms_engine* engine, ms_quat q) {
     if (!engine || !std::isfinite(q.x + q.y + q.z + q.w)) return;
-    const Quat n = normalized(Quat(q));
-    const auto pack = [](float v) { return static_cast<std::uint64_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)))); };
-    engine->headPacked.store(pack(n.x) | pack(n.y) << 16 | pack(n.z) << 32 | pack(n.w) << 48, std::memory_order_release);
+    engine->headPose.write(Quat(q), mach_absolute_time(), false, engine->ticksToSeconds, engine->prediction);
+}
+
+void ms_head_set_orientation_at(ms_engine* engine, ms_quat q, uint64_t sensorHostTime) {
+    if (!engine || !std::isfinite(q.x + q.y + q.z + q.w)) return;
+    engine->headPose.write(Quat(q), sensorHostTime, sensorHostTime != 0, engine->ticksToSeconds, engine->prediction);
+}
+
+void ms_head_prediction_default(ms_head_prediction* p) {
+    if (!p) return;
+    *p = ms_head_prediction{};
+    p->enabled = 1;
+    p->max_horizon_ms = 100.0f;
+    p->max_rate_deg_s = 600.0f;
+    p->smoothing_ms = 8.0f;
+    p->window_ms = 20.0f;
+    p->knee_deg_s = 30.0f;
+}
+
+ms_status ms_engine_set_head_prediction(ms_engine* engine, const ms_head_prediction* p) {
+    if (!engine || !p || !(p->max_horizon_ms >= 0.0f && p->max_horizon_ms <= 250.0f) || !(p->max_rate_deg_s >= 30.0f && p->max_rate_deg_s <= 2000.0f) ||
+        !(p->smoothing_ms >= 0.0f && p->smoothing_ms <= 100.0f) || !(p->window_ms >= 2.0f && p->window_ms <= 100.0f) ||
+        !(p->knee_deg_s >= 0.0f && p->knee_deg_s <= 200.0f))
+        return MS_ERR_INVALID_ARGUMENT;
+    auto& s = engine->prediction;
+    s.maxHorizon.store(p->max_horizon_ms * 1e-3f, std::memory_order_relaxed);
+    s.maxRate.store(p->max_rate_deg_s * (mspatial::core::kPi / 180.0f), std::memory_order_relaxed);
+    s.smoothing.store(p->smoothing_ms * 1e-3f, std::memory_order_relaxed);
+    s.window.store(p->window_ms * 1e-3f, std::memory_order_relaxed);
+    s.knee.store(p->knee_deg_s * (mspatial::core::kPi / 180.0f), std::memory_order_relaxed);
+    s.enabled.store(p->enabled != 0, std::memory_order_relaxed);
+    return MS_OK;
+}
+
+void ms_engine_set_render_timing(ms_engine* engine, uint64_t renderHostTime, uint64_t outputHostTime, uint32_t latencyFrames) {
+    if (!engine) return;
+    engine->timingRender = renderHostTime;
+    engine->timingOutput = outputHostTime ? outputHostTime : renderHostTime;
+    engine->timingLatencyFrames = latencyFrames;
+    engine->timingSet = renderHostTime != 0;
+}
+
+void ms_engine_set_output_latency(ms_engine* engine, float seconds) {
+    if (!engine || !(seconds >= 0.0f && seconds <= 1.0f)) return;
+    engine->fallbackLatency.store(seconds, std::memory_order_relaxed);
+}
+
+ms_status ms_engine_get_head_latency(const ms_engine* engine, ms_head_latency* stats) {
+    if (!engine || !stats) return MS_ERR_INVALID_ARGUMENT;
+    engine->headLatency.read(*stats);
+    return MS_OK;
+}
+
+ms_status ms_engine_get_canceller_latency(const ms_engine* engine, ms_head_latency* stats) {
+    if (!engine || !stats) return MS_ERR_INVALID_ARGUMENT;
+    engine->cancellerLatency.read(*stats);
+    return MS_OK;
+}
+
+void ms_engine_reset_head_latency(ms_engine* engine) {
+    if (!engine) return;
+    engine->headLatency.requestReset();
+    engine->cancellerLatency.requestReset();
 }
 
 ms_status ms_buffer_create(ms_engine* engine, const float* interleaved, uint64_t frames, uint32_t channels, float sampleRate, ms_buffer* buffer) {

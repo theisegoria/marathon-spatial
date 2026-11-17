@@ -27,7 +27,7 @@ struct ProjectDocument: FileDocument {
 struct MarathonSpatialStudioApp: App {
     var body: some Scene {
         DocumentGroup(newDocument: ProjectDocument()) { file in
-            ProjectWindow(document: file.$document)
+            ProjectWindow(document: file.$document, isNewDocument: file.fileURL == nil)
         }
         .defaultSize(width: 1280, height: 820)
         .commands { StudioCommands() }
@@ -58,6 +58,11 @@ struct StudioCommands: Commands {
     @FocusedValue(\.projectSession) private var session
 
     var body: some Commands {
+        CommandGroup(after: .appSettings) {
+            Button("Set Up Listening…") { session?.isSettingUpListening = true }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(session == nil)
+        }
         CommandMenu("Transport") {
             Button(session?.isPlaying == true ? "Stop" : "Play") { session?.togglePlayback() }
                 .keyboardShortcut("r", modifiers: .command)
@@ -69,6 +74,10 @@ struct StudioCommands: Commands {
                                                    set: { session?.isRecordingStrikes = $0 }))
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(session == nil)
+            Divider()
+            Button(session?.listeningTarget == .reference ? "Hear Processed (A)" : "Hear Reference (B)") { session?.toggleCompare() }
+                .keyboardShortcut("b", modifiers: .command)
+                .disabled(session?.canCompare != true)
             Divider()
             Button("Export Audio…") { session?.isExporting = true }
                 .keyboardShortcut("e", modifiers: .command)

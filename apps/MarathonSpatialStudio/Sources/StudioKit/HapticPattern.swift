@@ -7,7 +7,12 @@ public enum HapticPattern {
     /// Core Haptics caps a continuous event at 30 s and a parameter curve at 16 control points.
     static let longestEvent = 30.0, pointsPerCurve = 16
 
-    public struct Transient: Equatable, Sendable { public var time, intensity, sharpness: Double }
+    public struct Transient: Codable, Hashable, Sendable {
+        public var time, intensity, sharpness: Double
+        public init(time: Double, intensity: Double, sharpness: Double) {
+            self.time = time; self.intensity = intensity; self.sharpness = sharpness
+        }
+    }
     public struct Analysis: Equatable, Sendable {
         public var frameSeconds: Double
         public var intensity: [Double]   // 0 to 1, per frame
@@ -51,8 +56,10 @@ public enum HapticPattern {
     }
 
     /// The AHAP document. Silent stretches of a second or more end the continuous event, so a pattern with gaps stays cheap.
-    public static func ahap(_ take: HapticTake) -> [String: Any] {
-        let a = analyse(take)
+    /// `transients` replaces the hits the analysis finds, for hits a designer edited.
+    public static func ahap(_ take: HapticTake, transients: [Transient]? = nil) -> [String: Any] {
+        var a = analyse(take)
+        if let transients { a.transients = transients.map(\.clamped).filter { $0.time <= take.seconds }.sorted { $0.time < $1.time } }
         var pattern: [[String: Any]] = []
         func number(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
         // Continuous spans: runs of frames above a floor, split at 30 s.
@@ -101,7 +108,7 @@ public enum HapticPattern {
         return ["Version": 1.0, "Metadata": ["Project": "Marathon Spatial Studio", "Created": "audio to haptics"], "Pattern": pattern]
     }
 
-    public static func ahapData(_ take: HapticTake) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ahap(take), options: [.prettyPrinted, .sortedKeys])
+    public static func ahapData(_ take: HapticTake, transients: [Transient]? = nil) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ahap(take, transients: transients), options: [.prettyPrinted, .sortedKeys])
     }
 }

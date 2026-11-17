@@ -61,7 +61,7 @@ public enum ProjectCompiler {
         }
         var beds: [EngineBedSetup] = []
         for bed in project.beds {
-            guard let ref = project.clip(bed.clip), AmbisonicBed.order(channels: ref.channels) != nil else { continue }
+            guard let ref = project.clip(bed.clip), AmbisonicBed.canPlay(channels: ref.channels) else { continue }
             let d: DecodedClip
             if let cached = decoded[bed.clip] {
                 d = cached

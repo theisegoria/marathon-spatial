@@ -131,6 +131,19 @@ public final class SpatialEngine: @unchecked Sendable {
         ms_head_set_orientation(handle, ms_quat(x: q.imag.x, y: q.imag.y, z: q.imag.z, w: q.real))
     }
 
+    /// Head orientation with the host time (mach_absolute_time ticks) its sensor measured it, so the engine can measure motion-to-sound
+    /// latency and predict the orientation forward by it.
+    public func setHeadOrientation(_ q: simd_quatf, sensorHostTime: UInt64) {
+        ms_head_set_orientation_at(handle, ms_quat(x: q.imag.x, y: q.imag.y, z: q.imag.z, w: q.real), sensorHostTime)
+    }
+
+    /// Motion-to-sound latency of head orientation: last, mean, 95th percentile and maximum, in milliseconds.
+    public var headLatency: ms_head_latency {
+        var stats = ms_head_latency()
+        _ = ms_engine_get_head_latency(handle, &stats)
+        return stats
+    }
+
     public func makeBuffer(interleaved samples: [Float], channels: UInt32, sampleRate: Float) throws -> Buffer {
         var id: ms_buffer = 0
         try samples.withUnsafeBufferPointer {

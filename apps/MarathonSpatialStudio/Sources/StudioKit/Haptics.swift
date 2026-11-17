@@ -39,7 +39,35 @@ public struct HapticSettings: Codable, Hashable, Sendable {
     public var hits = 1.0
     /// How far a sound to one side leans into that hand. 0 keeps both hands equal.
     public var spread = 1.6
+    /// Hits removed, re-weighted or added by hand in the Haptics workspace. Empty, and left out of the file, until edited.
+    public var hitEdits = HapticHitEdits()
     public init() {}
+
+    private enum CodingKeys: String, CodingKey { case character, strength, lowEnd, buzz, hits, spread, hitEdits }
+
+    /// Every field optional, so projects saved before a field existed (hit edits, for one) still open.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = HapticSettings()
+        character = try c.decodeIfPresent(HapticCharacter.self, forKey: .character) ?? d.character
+        strength = try c.decodeIfPresent(Double.self, forKey: .strength) ?? d.strength
+        lowEnd = try c.decodeIfPresent(Double.self, forKey: .lowEnd) ?? d.lowEnd
+        buzz = try c.decodeIfPresent(Double.self, forKey: .buzz) ?? d.buzz
+        hits = try c.decodeIfPresent(Double.self, forKey: .hits) ?? d.hits
+        spread = try c.decodeIfPresent(Double.self, forKey: .spread) ?? d.spread
+        hitEdits = try c.decodeIfPresent(HapticHitEdits.self, forKey: .hitEdits) ?? d.hitEdits
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(character, forKey: .character)
+        try c.encode(strength, forKey: .strength)
+        try c.encode(lowEnd, forKey: .lowEnd)
+        try c.encode(buzz, forKey: .buzz)
+        try c.encode(hits, forKey: .hits)
+        try c.encode(spread, forKey: .spread)
+        if !hitEdits.isEmpty { try c.encode(hitEdits, forKey: .hitEdits) }
+    }
 }
 
 /// One conversion: the sound that went in and what each hand gets, all at one sample rate.
@@ -70,6 +98,30 @@ public struct HapticTake: Sendable, Equatable {
             let from = b * samples.count / buckets, to = max(from + 1, (b + 1) * samples.count / buckets)
             return samples[from..<min(to, samples.count)].reduce(0) { max($0, abs($1)) }
         }
+    }
+}
+
+extension HapticTake {
+    /// The largest magnitude within `window` seconds either side of `seconds`, 0 outside the take. For a live level meter.
+    public static func level(_ samples: [Float], sampleRate: Double, at seconds: Double, window: Double = 0.025) -> Float {
+        guard sampleRate > 0, !samples.isEmpty, seconds.isFinite, seconds >= 0 else { return 0 }
+        let centre = Int((seconds * sampleRate).rounded())
+        let half = max(1, Int((window * sampleRate).rounded()))
+        let from = max(0, centre - half), to = min(samples.count, centre + half + 1)
+        guard from < to else { return 0 }
+        return min(1, samples[from..<to].reduce(0) { max($0, abs($1)) })
+    }
+
+    /// Each hand's level at `seconds` into the take.
+    public func levels(at seconds: Double, window: Double = 0.025) -> (left: Float, right: Float) {
+        (Self.level(left, sampleRate: sampleRate, at: seconds, window: window),
+         Self.level(right, sampleRate: sampleRate, at: seconds, window: window))
+    }
+
+    /// Where `seconds` falls along the take, 0 to 1, or nil past its end.
+    public func fraction(at seconds: Double) -> Double? {
+        guard self.seconds > 0, seconds >= 0, seconds <= self.seconds else { return nil }
+        return seconds / self.seconds
     }
 }
 

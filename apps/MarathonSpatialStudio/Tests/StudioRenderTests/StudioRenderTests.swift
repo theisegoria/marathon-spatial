@@ -12,8 +12,9 @@ private func store() -> ClipStore {
     ClipStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("studio-render-tests-\(UUID().uuidString)"))
 }
 
-private func render(_ project: SpatialProject, seconds: Double) async throws -> [Float] {
-    let configuration = try await ProjectCompiler.configuration(project: project, store: store(), sampleRate: rate)
+private func render(_ project: SpatialProject, seconds: Double, store clips: ClipStore? = nil, headTracked: Bool = false) async throws -> [Float] {
+    var configuration = try await ProjectCompiler.configuration(project: project, store: clips ?? store(), sampleRate: rate)
+    configuration.headTracked = headTracked
     let snapshot = project
     let request = RenderRequest(startSeconds: 0, durationSeconds: seconds, blockFrames: 1024,
                                 frame: { ProjectCompiler.frame(project: snapshot, time: $0) },
@@ -211,7 +212,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
     p.render.output = .binaural
     let phones = try await render(p, seconds: 1)
     p.render.virtualBass = nil
-    #expect(try await render(p, seconds: 1) == phones)
+    #expect(nearlyEqual(try await render(p, seconds: 1), phones))
 }
 
 @Test func aManualSeatSteersTheCanceller() async throws {
@@ -223,7 +224,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
     let aside = try await render(p, seconds: 0.5)
     #expect(centred.count == aside.count && centred != aside)
     p.render.crosstalkSettings.seatOffsetMetres = 0
-    #expect(try await render(p, seconds: 0.5) == centred)
+    #expect(nearlyEqual(try await render(p, seconds: 0.5), centred))
 }
 
 @Test func headWidthReachesTheRender() async throws {
@@ -235,7 +236,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
     let wide = try await render(p, seconds: 0.5)
     #expect(average.count == wide.count && average != wide)
     p.render.headWidthMetres = 0.5  // out of range: the set's own
-    #expect(try await render(p, seconds: 0.5) == average)
+    #expect(nearlyEqual(try await render(p, seconds: 0.5), average))
 }
 
 @Test func auditionSoundsComeFromTheirSide() throws {
@@ -273,7 +274,80 @@ private func bursts(left: Float, right: Float) -> [Float] {
     p.render.output = .stereo
     let stereoFloored = try await render(p, seconds: 0.6)
     p.render.roomFloorDB = nil
-    #expect(try await render(p, seconds: 0.6) == stereoFloored)
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), stereoFloored))
+}
+
+@Test func matchingYourRoomChangesTheFloorAndDefaultLeavesItAsItWas() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    p.render.lateReverb = false
+    p.render.earlyReflections = false
+    let dry = try await render(p, seconds: 0.6)
+    p.render.roomFloorDB = -20
+    let plainFloor = try await render(p, seconds: 0.6)
+    p.render.listeningRoom = ListeningRoom(.largeRoom)
+    let large = try await render(p, seconds: 0.6)
+    #expect(!nearlyEqual(large, plainFloor, tolerance: 1e-3))
+    // Head tracking takes the drier DRR, so the tracked render differs too.
+    #expect(!nearlyEqual(try await render(p, seconds: 0.6, headTracked: true), large, tolerance: 1e-4))
+    p.render.listeningRoom = ListeningRoom(.treatedStudio)
+    #expect(!nearlyEqual(try await render(p, seconds: 0.6), large, tolerance: 1e-3))
+    // Default is the plain floor exactly; no floor ignores the room; speakers never match one.
+    p.render.listeningRoom = nil
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), plainFloor))
+    p.render.listeningRoom = ListeningRoom(.office)
+    p.render.roomFloorDB = nil
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), dry))
+    p.render.output = .stereo
+    p.render.roomFloorDB = -20
+    let stereoRoom = try await render(p, seconds: 0.6)
+    p.render.listeningRoom = nil
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), stereoRoom))
+}
+
+@Test func aRoomRecordingIsReadThroughTheLibrary() throws {
+    // A synthetic impulse response: a direct impulse, then white noise decaying 60 dB in 0.5 s.
+    let rt60 = 0.5
+    var ir = [Float](repeating: 0, count: Int(rate * 1.2))
+    var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+    ir[200] = 1
+    for n in 210..<ir.count {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        let white = Double(Int64(bitPattern: seed >> 11) - (1 << 52)) / Double(1 << 52)
+        ir[n] = Float(0.08 * white * pow(10, -3 * Double(n - 210) / (rt60 * rate)))
+    }
+    let fit = try RoomMatch.fit(samples: ir, rate: rate, name: "synthetic")
+    #expect(abs(fit.rt60Seconds - rt60) < 0.1 * rt60)
+    #expect(fit.drrDB.isFinite && fit.brightness > 0.6 && fit.brightness <= 1.3 && fit.volumeM3 > 0 && fit.name == "synthetic")
+    // The fitted room drives the floor like a preset does.
+    #expect(RoomMatch.floorParams(ListeningRoom(recording: fit), headTracked: false) != nil)
+    #expect(throws: RoomMatch.FitError.self) { try RoomMatch.fit(samples: [Float](repeating: 0, count: 1000), rate: rate, name: "silence") }
+}
+
+@Test func headPredictionReachesTheEngine() async throws {
+    func predicted(_ on: Bool) async throws -> HeadLatencyReadout {
+        var p = SpatialProject.starter()
+        p.render.output = .binaural
+        p.render.headPredictionEnabled = on
+        let instance = try EngineInstance(rate: rate, limiter: false, headTracking: false)
+        try instance.apply(try await ProjectCompiler.configuration(project: p, store: store(), sampleRate: rate))
+        instance.resetHeadLatency()
+        var block = [Float](repeating: 0, count: 2 * 256)
+        // A brisk turn, 300 degrees a second, stamped like Core Motion's poses (host ticks) up to now.
+        let now = mach_absolute_time()
+        for step in 0..<8 {
+            let ageMs = Double(7 - step) * 10
+            let yaw = Float(step) * 3 * .pi / 180
+            let stamp = now - UInt64(ageMs * 1e6 * HostTime.ticksPerNanosecond)
+            instance.setHeadOrientation(SIMD4<Float>(0, sin(yaw / 2), 0, cos(yaw / 2)), sensorHostTime: stamp)
+        }
+        for _ in 0..<4 { instance.renderStereo(&block, frames: 256) }
+        return instance.headLatency()
+    }
+    let on = try await predicted(true), off = try await predicted(false)
+    #expect(on.hasData && off.hasData)
+    #expect(on.predictionMs > 0 && off.predictionMs == 0)
 }
 
 @Test func airPodsOutputRendersThroughApplesMixer() async throws {
@@ -296,4 +370,269 @@ private func bursts(left: Float, right: Float) -> [Float] {
     let instance = try EngineInstance(rate: rate, limiter: false)
     try instance.apply(configuration)
     #expect(instance.crosstalkLatencyFrames > 0)
+}
+
+@Test func aHeadphoneCorrectionShapesHeadphoneOutputOnly() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    let flat = try await render(p, seconds: 0.5)
+    let file = "Preamp: -4 dB\nFilter 1: ON PK Fc 1500 Hz Gain 5 dB Q 1.2\nFilter 2: OFF PK Fc 300 Hz Gain -6 dB Q 1\n"
+    #expect(HapticRender.eqFilterCount(file) == 1 && HapticRender.eqFilterCount("nothing") == 0)
+    p.render.headphoneEQ = HeadphoneEQ(name: "Test cans", text: file)
+    let corrected = try await render(p, seconds: 0.5)
+    #expect(flat.count == corrected.count && flat != corrected)
+    p.render.headphoneEQ?.enabled = false
+    #expect(nearlyEqual(try await render(p, seconds: 0.5), flat))
+}
+
+@Test func outputDynamicsChangeTheMixAndOffLeavesItAlone() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    let plain = try await render(p, seconds: 1)
+    p.render.processing.dynamics = .night
+    let night = try await render(p, seconds: 1)
+    #expect(night.count == plain.count && !nearlyEqual(night, plain, tolerance: 1e-3))
+    p.render.processing.dynamics = .off
+    #expect(p.render.outputProcessing != nil)
+    #expect(nearlyEqual(try await render(p, seconds: 1), plain))
+    // A target alone turns normalisation on through the same path.
+    p.render.processing.loudnessTargetLUFS = -16
+    #expect(OutputDSP.dynamicsParams(p.render.processing)?.normalise == 1)
+    #expect(OutputDSP.dynamicsParams(OutputProcessing()) == nil)
+}
+
+@Test func theLoudnessMeterReadsTheOutput() async throws {
+    var p = SpatialProject.starter()
+    p.render.limiter = false
+    p.render.processing.dynamics = .cinematic
+    let configuration = try await ProjectCompiler.configuration(project: p, store: store(), sampleRate: rate)
+    let instance = try EngineInstance(rate: rate, limiter: false)
+    try instance.apply(configuration)
+    try instance.publish(ProjectCompiler.frame(project: p, time: 0))
+    try instance.start(from: 0, base: 0)
+    var samples = [Float](repeating: 0, count: 2048)
+    for block in 0..<60 {
+        try instance.publish(ProjectCompiler.frame(project: p, time: Double(block * 1024) / rate))
+        try instance.commit()
+        instance.renderStereo(&samples, frames: 1024)
+    }
+    let reading = try #require(instance.meters().loudness)
+    #expect(reading.momentaryLUFS.isFinite && reading.momentaryLUFS > -70 && reading.momentaryLUFS < 0)
+    #expect(reading.shortTermLUFS.isFinite && reading.integratedLUFS.isFinite)
+    #expect(reading.gainReductionDB <= 0)
+}
+
+@Test func quietListeningFollowsTheMasterVolume() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    p.render.masterGainDB = -24
+    let plain = try await render(p, seconds: 0.6)
+    p.render.processing.quietListening = true
+    let compensated = try await render(p, seconds: 0.6)
+    #expect(!nearlyEqual(compensated, plain, tolerance: 1e-4))
+    p.render.processing.quietListening = false
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), plain))
+    // At the reference level it has nothing to restore.
+    p.render.masterGainDB = 0
+    let reference = try await render(p, seconds: 0.6)
+    p.render.processing.quietListening = true
+    #expect(nearlyEqual(try await render(p, seconds: 0.6), reference))
+    // The drawn curve: bass up at low volume, 1 kHz untouched, flat at the reference.
+    let hz = [40.0, 1000, 8000]
+    let quiet = OutputDSP.quietListeningCurve(volumeDB: -30, frequencies: hz)
+    #expect(quiet[0] > 3 && abs(quiet[1]) < 1)
+    #expect(OutputDSP.quietListeningCurve(volumeDB: 0, frequencies: hz).allSatisfy { abs($0) < 0.1 })
+}
+
+/// A stereo clip whose right channel is silent, as a stereo bed in an otherwise empty project.
+private func stereoBedProject() async throws -> (SpatialProject, ClipStore) {
+    let clips = store()
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("studio-render-tests-wav-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appendingPathComponent("music.wav")
+    let writer = try WAVWriter(url: url, format: .float32, sampleRate: 48000, channels: 2)
+    var state: UInt32 = 12345
+    let frames = 48000
+    var interleaved = [Float](repeating: 0, count: frames * 2)
+    for n in 0..<frames {
+        state = state &* 1664525 &+ 1013904223
+        interleaved[2 * n] = (Float(state >> 8) / Float(1 << 24) - 0.5) * 0.4
+    }
+    try interleaved.withUnsafeBufferPointer { try writer.append($0) }
+    _ = try writer.finish()
+    let ref = try await clips.importFile(url)
+    var p = SpatialProject.starter()
+    p.sources = []
+    p.render.output = .binaural
+    p.render.limiter = false
+    p.render.lateReverb = false
+    p.render.earlyReflections = false
+    p.clips.append(ref)
+    p.beds.append(AmbisonicBed(name: "Music", clip: ref.id))
+    return (p, clips)
+}
+
+private func channelEnergy(_ stereo: [Float], _ channel: Int) -> Double {
+    stride(from: channel, to: stereo.count, by: 2).reduce(0.0) { $0 + Double(stereo[$1]) * Double(stereo[$1]) }
+}
+
+@Test func aStereoBedPlaysAsIsAndTheVirtualizerPutsItOnSpeakers() async throws {
+    var (p, clips) = try await stereoBedProject()
+    let plain = try await render(p, seconds: 0.5, store: clips)
+    // Hard left stays hard left: the bed is played as it is, not spatialised.
+    #expect(channelEnergy(plain, 0) > 1 && channelEnergy(plain, 1) < 1e-9)
+    p.render.processing.virtualizer = true
+    let virtualized = try await render(p, seconds: 0.5, store: clips)
+    // The left speaker now reaches the right ear too.
+    #expect(channelEnergy(virtualized, 1) > 1e-3 * channelEnergy(virtualized, 0))
+    p.render.processing.virtualizer = false
+    #expect(nearlyEqual(try await render(p, seconds: 0.5, store: clips), plain))
+    // Headphones only: on speakers the setting does nothing.
+    p.render.output = .stereo
+    let speakers = try await render(p, seconds: 0.5, store: clips)
+    p.render.processing.virtualizer = true
+    #expect(nearlyEqual(try await render(p, seconds: 0.5, store: clips), speakers))
+}
+
+@Test func sourceWidthSpreadsTheSourceAndAPointIsUnchanged() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    let point = try await render(p, seconds: 0.5)
+    p.sources[0].width = 120
+    let wide = try await render(p, seconds: 0.5)
+    #expect(!nearlyEqual(wide, point, tolerance: 1e-4))
+    p.sources[0].width = 0
+    #expect(p.sources[0].widthDegrees == 0)
+    #expect(nearlyEqual(try await render(p, seconds: 0.5), point))
+}
+
+/// A stereo clip with different noise in each channel, as the only thing in a project, and the clip's own samples.
+private func stereoMusicProject() async throws -> (SpatialProject, ClipStore, [Float]) {
+    let clips = store()
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("studio-render-tests-wav-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appendingPathComponent("music.wav")
+    let writer = try WAVWriter(url: url, format: .float32, sampleRate: 48000, channels: 2)
+    var state: UInt32 = 777
+    var interleaved = [Float](repeating: 0, count: 48000 * 2)
+    for i in interleaved.indices {
+        state = state &* 1664525 &+ 1013904223
+        interleaved[i] = (Float(state >> 8) / Float(1 << 24) - 0.5) * (i % 2 == 0 ? 0.4 : 0.2)
+    }
+    try interleaved.withUnsafeBufferPointer { try writer.append($0) }
+    _ = try writer.finish()
+    let ref = try await clips.importFile(url)
+    var p = SpatialProject.starter()
+    p.sources = []
+    p.render.limiter = false
+    p.render.lateReverb = false
+    p.render.earlyReflections = false
+    p.clips.append(ref)
+    p.beds.append(AmbisonicBed(name: "Music", clip: ref.id))
+    return (p, clips, interleaved)
+}
+
+@Test func theReferenceBypassesEveryOutputStage() async throws {
+    var (p, clips, music) = try await stereoMusicProject()
+    // Every stage on, on headphones and on 3D speakers.
+    p.render.masterGainDB = -6
+    p.render.roomFloorDB = -18
+    p.render.virtualBass = 1.5
+    p.render.headphoneEQ = HeadphoneEQ(name: "Phones", text: "Preamp: -4 dB\nFilter 1: ON PK Fc 3000 Hz Gain 6 dB Q 1.4")
+    p.render.processing.dynamics = .night
+    p.render.processing.loudnessTargetLUFS = -14
+    p.render.processing.quietListening = true
+    p.render.processing.virtualizer = true
+    let frames = 24000
+    // The plain stereo downmix of what is in the scene: the clip as it is, at the master volume plus the match gain.
+    let match = 2.5
+    let gain = Float(pow(10, (p.render.masterGainDB + match) / 20))
+    let plain = music[0..<(frames * 2)].map { $0 * gain }
+    for output in [OutputMode.binaural, .speakers3D, .stereo] {
+        p.render.output = output
+        let processed = try await render(p, seconds: 0.5, store: clips)
+        #expect(!nearlyEqual(processed, plain, tolerance: 1e-3))
+        var reference = p
+        reference.render = p.render.referenceStereo(matchGainDB: match)
+        #expect(nearlyEqual(try await render(reference, seconds: 0.5, store: clips), plain))
+    }
+}
+
+@Test func levelMatchingUsesTheEnginesMeterOnBothSides() async throws {
+    var (p, clips, _) = try await stereoMusicProject()
+    p.render.output = .binaural
+    p.render.processing.loudnessTargetLUFS = -14
+    p.render.processing.dynamics = .smallSpeakers
+    let snapshot = p
+    let request = RenderRequest(startSeconds: 0, durationSeconds: 1, blockFrames: 1024,
+                                frame: { ProjectCompiler.frame(project: snapshot, time: $0) }, strikes: [])
+    var reference = p
+    reference.render = p.render.referenceStereo()
+    let a = try await ProjectCompiler.configuration(project: p, store: clips, sampleRate: rate)
+    let b = try await ProjectCompiler.configuration(project: reference, store: clips, sampleRate: rate)
+    let processed = try OfflineRender.measureLoudness(a, request)
+    let plain = try OfflineRender.measureLoudness(b, request)
+    #expect(processed.isFinite && plain.isFinite && processed > -40 && plain > -40)
+    let gain = LevelMatch.referenceGainDB(processedLUFS: processed, referenceLUFS: plain)
+    // Played with the match gain, the reference measures as loud as the processed side.
+    reference.render = p.render.referenceStereo(matchGainDB: gain)
+    let matched = try OfflineRender.measureLoudness(try await ProjectCompiler.configuration(project: reference, store: clips, sampleRate: rate), request)
+    #expect(abs(matched - processed) < 0.1)
+}
+
+/// Equal to within float rounding: some library state (an HRTF set's caches) carries between engines in one process, which moves
+/// a render by about one rounding step after a different setting was used. Real changes are thousands of times larger.
+private func nearlyEqual(_ a: [Float], _ b: [Float], tolerance: Float = 1e-5) -> Bool {
+    guard a.count == b.count else { return false }
+    for i in a.indices where abs(a[i] - b[i]) > tolerance { return false }
+    return true
+}
+
+// MARK: HRTF catalogue and the tournament's sounds
+
+@Test func aCatalogueOfSphereHeadsRanksAndShortlistsBySize() throws {
+    let ids = [0.075, 0.08, 0.0875, 0.095, 0.10].map(HRTFSphereVariant.id(radius:))
+    let catalogue = try HRTFCatalogueIndex.empty()
+    for id in ids { try catalogue.add(id: id) }
+    #expect(catalogue.count == 5)
+    let widths = catalogue.entries.map(\.headWidthMetres)
+    #expect(widths == widths.sorted() && !catalogue.entries[0].widthIsMeasured)
+    // A 16.5 cm head is the 9.5 cm sphere on the fitting scale.
+    let ranked = catalogue.rank(.init(headWidthMetres: 0.165))
+    #expect(ranked.first?.id == HRTFSphereVariant.id(radius: 0.095) && ranked.allSatisfy { $0.distance != nil })
+    let field = catalogue.shortlist(.init(headWidthMetres: 0.165), count: 3)
+    #expect(field.count == 3 && field.first == HRTFSphereVariant.id(radius: 0.095) && field.contains(HRTFSphereVariant.id(radius: 0.075)))
+    #expect((catalogue.distance(ids[2], ids[3]) ?? 99) < (catalogue.distance(ids[2], ids[4]) ?? 0))
+    #expect(catalogue.distance(ids[0], "nobody") == nil)
+    // Measured sizes win over the estimate.
+    try catalogue.add(id: "sphere", sizes: .init(headWidthMetres: 0.15, headDepthMetres: 0.19, pinnaHeightMetres: 0.064))
+    #expect(catalogue.entry("sphere")?.widthIsMeasured == true && catalogue.entry("sphere")?.headWidthMetres == Double(Float(0.15)))
+    #expect(catalogue.rank(.init(headWidthMetres: 0.15, headDepthMetres: 0.19, pinnaHeightMetres: 0.064)).first?.id == "sphere")
+    // The file round-trips.
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("studio-catalogue-\(UUID().uuidString).mshcat")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try catalogue.save(url)
+    #expect(try HRTFCatalogueIndex.load(url).entries == catalogue.entries)
+    #expect(throws: LibraryError.self) { try catalogue.add(id: "not-a-pack.mshrtf") }
+}
+
+@Test func theTournamentsSoundsFollowTheirPlaceAndHead() throws {
+    func burst(_ id: String, _ az: Double, _ el: Double) throws -> [Float] {
+        try HRTFAudition.render(set: id, azimuthDegrees: az, elevationDegrees: el)
+    }
+    let above = try burst("sphere", 30, 35), below = try burst("sphere", 30, -25), level = try burst("sphere", 30, 0)
+    #expect(above.count == level.count && above != below && above != level)
+    #expect(try burst("sphere", 30, 0) == level)  // the elevation default keeps the old horizontal-plane sound
+    #expect(try burst(HRTFSphereVariant.id(radius: 0.08), 30, 0) != level)
+    // Right of centre is louder in the right ear for every place the tournament uses.
+    for (az, el) in [(30.0, 35.0), (150.0, -25.0)] {
+        let s = try burst("sphere", az, el)
+        var l = 0.0, r = 0.0
+        for n in stride(from: 0, to: s.count, by: 2) { l += Double(s[n] * s[n]); r += Double(s[n + 1] * s[n + 1]) }
+        #expect(r > l)
+    }
 }

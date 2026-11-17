@@ -15,12 +15,20 @@ struct HapticsWorkspace: View {
     @State private var take: HapticTake?
     @State private var padSpeaker: [Float] = []
     @State private var feel = ControllerFeel()
-    #if MARATHON_TACTILE
+    #if STUDIO_TACTILE
     @State private var pad = PadFeel()
     #endif
     @State private var rendering = false
     @State private var failure: String?
     @State private var task: Task<Void, Never>?
+    /// The take's analysis: its level and pitch per frame and the hits it found, before the project's hit edits.
+    @State private var analysis: HapticPattern.Analysis?
+    /// The selected hit's time, matched to hits within HapticHitEdits.tolerance.
+    @State private var selectedHit: Double?
+    /// A hit's values while its slider is held, so one drag is one undo step.
+    @State private var hitDraft: HapticHit?
+    @State private var hitSliding = false
+    @Environment(\.undoManager) private var undoManager
 
     private nonisolated static let sampleRate = 48000.0
     private nonisolated static let longest = 12.0
@@ -46,11 +54,11 @@ struct HapticsWorkspace: View {
             .frame(maxWidth: 980, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .onChange(of: settings) { reconvert() }
+        .onChange(of: settings.conversion) { reconvert() }
         .onDisappear {
             task?.cancel()
             feel.stop()
-            #if MARATHON_TACTILE
+            #if STUDIO_TACTILE
             pad.stop()
             #endif
         }
@@ -72,7 +80,7 @@ struct HapticsWorkspace: View {
                         .disabled(rendering)
                         .help("Render the project and convert its sound to vibration. Nothing is played.")
                     Menu {
-                        #if MARATHON_TACTILE
+                        #if STUDIO_TACTILE
                         Button("Exact, through the DualSense adaptor") {
                             guard let take else { return }
                             Task { do { try await pad.play(take) } catch { session.alert = error.localizedDescription } }
@@ -81,7 +89,7 @@ struct HapticsWorkspace: View {
                         #endif
                         Button("Approximate, through Core Haptics") {
                             guard let take else { return }
-                            do { try feel.play(take) } catch { session.alert = error.localizedDescription }
+                            do { try feel.play(take, hits: hits) } catch { session.alert = error.localizedDescription }
                         }
                         .help("Any controller with haptics; Core Haptics renders the pattern its own way")
                     } label: {
@@ -95,7 +103,7 @@ struct HapticsWorkspace: View {
                         Button("Vibration as WAV…") { export() }
                             .help("Left hand on channel 1, right hand on channel 2")
                         Button("Pattern as AHAP…") { exportPattern() }
-                            .help("An editable Core Haptics pattern: the level and pitch as curves, a transient at each hit")
+                            .help("An editable Core Haptics pattern: the level and pitch as curves, a transient at each hit, with your hit edits")
                     } label: {
                         Label("Export", systemImage: "square.and.arrow.up")
                     }
@@ -112,17 +120,43 @@ struct HapticsWorkspace: View {
     @ViewBuilder private var lanes: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let take {
-                let hits = HapticPattern.analyse(take).transients.map { $0.time / max(take.seconds, 1e-9) }
-                HapticLane(title: "Sound", symbol: "waveform", samples: take.sound, tint: .secondary, hits: [])
+                let hits = self.hits
+                let marks = hits.map { $0.time / max(take.seconds, 1e-9) }
+                let playhead = take.fraction(at: session.playhead)
+                let seek: (Double) -> Void = { fraction in session.seek(to: fraction * take.seconds) }
+                HapticLane(title: "Sound", symbol: "waveform", samples: take.sound, tint: .secondary, hits: [],
+                           playhead: playhead, playing: session.isPlaying, seek: seek)
+                HitRuler(hits: hits, seconds: take.seconds, selected: selectedHit, playhead: playhead, playing: session.isPlaying,
+                         select: { hit in
+                             selectedHit = hit?.time
+                             hitDraft = nil
+                             if let hit { session.seek(to: hit.time) }
+                         },
+                         add: { addHit(at: $0) }, seek: seek,
+                         step: { forward in
+                             if let next = HapticHit.step(from: selectedHit, in: hits, forward: forward) {
+                                 selectedHit = next.time
+                                 hitDraft = nil
+                                 session.seek(to: next.time)
+                             }
+                         },
+                         delete: deleteSelectedHit)
+                hitRow(hits)
                 if !padSpeaker.isEmpty {
-                    HapticLane(title: "Pad speaker", symbol: "speaker.wave.1", samples: padSpeaker, tint: .indigo, hits: [])
+                    HapticLane(title: "Pad speaker", symbol: "speaker.wave.1", samples: padSpeaker, tint: .indigo, hits: [],
+                               playhead: playhead, playing: session.isPlaying, seek: seek)
                         .help("What the controller's small speaker would play of this sound: no deep bass, its harmonics instead")
                 }
-                HapticLane(title: "Left hand", symbol: "l.joystick", samples: take.left, tint: .teal, hits: hits)
-                HapticLane(title: "Right hand", symbol: "r.joystick", samples: take.right, tint: .orange, hits: hits)
+                HapticLane(title: "Left hand", symbol: "l.joystick", samples: take.left, tint: .teal, hits: marks,
+                           playhead: playhead, playing: session.isPlaying, seek: seek)
+                HapticLane(title: "Right hand", symbol: "r.joystick", samples: take.right, tint: .orange, hits: marks,
+                           playhead: playhead, playing: session.isPlaying, seek: seek)
+                HandLevels(take: take, playhead: session.playhead, playing: session.isPlaying)
                 HStack(spacing: 22) {
                     stat("Hits found", "\(take.onsets)")
                         .help("Onsets the converter turned into bursts; the marks on the hand lanes show where")
+                    stat("Hits in pattern", "\(hits.count)")
+                        .help("The taps the AHAP export and Feel on Controller play, after your edits")
                     stat("Strongest moment", take.peak.formatted(.percent.precision(.fractionLength(0))))
                     stat("Balance", balanceText(take.balance))
                     stat("Length", "\(take.seconds.formatted(.number.precision(.fractionLength(1)))) s")
@@ -135,6 +169,9 @@ struct HapticsWorkspace: View {
                     Label("Nothing rendered yet", systemImage: "hand.raised.fingers.spread")
                 } description: {
                     Text(failure ?? "Feel This Project renders the scene silently and shows what each hand would feel.")
+                } actions: {
+                    Button("Feel This Project", systemImage: "waveform.badge.magnifyingglass") { render() }
+                        .buttonStyle(.glassProminent)
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
             }
@@ -153,8 +190,12 @@ struct HapticsWorkspace: View {
                 .fixedSize()
                 Text(settings.character.summary).foregroundStyle(.secondary)
                 Spacer()
-                Button("Reset") { project.haptics = HapticSettings() }
-                    .disabled(settings == HapticSettings())
+                Button("Reset") {
+                    var reset = HapticSettings()
+                    reset.hitEdits = settings.hitEdits  // the sliders only; Revert Hits undoes hit edits
+                    project.haptics = reset
+                }
+                .disabled(settings.conversion == HapticSettings())
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 slider("Strength", "Overall level into the grips", s.strength, 0...2)
@@ -209,14 +250,16 @@ struct HapticsWorkspace: View {
                 let result = try await Task.detached(priority: .userInitiated) {
                     let stereo = try HapticRender.renderStereo(configuration, request)
                     let take = try HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings)
-                    return (stereo, take, try HapticRender.controllerSpeaker(take.sound, sampleRate: Self.sampleRate))
+                    return (stereo, take, try HapticRender.controllerSpeaker(take.sound, sampleRate: Self.sampleRate),
+                            HapticPattern.analyse(take))
                 }.value
                 try Task.checkCancellation()
-                (stereo, take, padSpeaker) = result
+                (stereo, take, padSpeaker, analysis) = result
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
                 take = nil
+                analysis = nil
             }
             rendering = false
         }
@@ -229,10 +272,11 @@ struct HapticsWorkspace: View {
         let stereo = stereo, settings = settings
         task?.cancel()
         task = Task {
-            let converted = await Task.detached(priority: .userInitiated) {
-                try? HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings)
+            let converted = await Task.detached(priority: .userInitiated) { () -> (HapticTake, HapticPattern.Analysis)? in
+                guard let take = try? HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings) else { return nil }
+                return (take, HapticPattern.analyse(take))
             }.value
-            if !Task.isCancelled, let converted { take = converted }
+            if !Task.isCancelled, let converted { (take, analysis) = converted }
         }
         #endif
     }
@@ -243,7 +287,111 @@ struct HapticsWorkspace: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "ahap") ?? .json]
         panel.nameFieldStringValue = "Marathon Spatial haptics.ahap"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try HapticPattern.ahapData(take).write(to: url, options: .atomic) } catch { session.alert = error.localizedDescription }
+        do { try HapticPattern.ahapData(take, transients: hits).write(to: url, options: .atomic) } catch { session.alert = error.localizedDescription }
+    }
+
+    // MARK: Hits
+
+    /// The hits the analysis found, then the project's edits: what the ruler shows, export writes and the controller plays.
+    private var hits: [HapticHit] { settings.hitEdits.apply(to: analysis?.transients ?? []) }
+
+    private func isFound(_ time: Double) -> Bool {
+        (analysis?.transients ?? []).contains { abs($0.time - time) <= HapticHitEdits.tolerance }
+    }
+
+    /// One edit to the hits, written to the project (so the document's undo records it) under `name` in the Edit menu.
+    private func editHits(_ name: String, _ change: (inout HapticHitEdits) -> Void) {
+        var s = settings
+        change(&s.hitEdits)
+        guard s != settings else { return }
+        project.haptics = s
+        undoManager?.setActionName(name)
+    }
+
+    /// A new hit where the ruler was Option-clicked, as strong and as sharp as the take is there.
+    private func addHit(at time: Double) {
+        guard let take else { return }
+        let time = (min(take.seconds, max(0, time)) * 1000).rounded() / 1000
+        var intensity = 0.7, sharpness = 0.5
+        if let a = analysis, a.frameSeconds > 0, !a.intensity.isEmpty {
+            let f = min(a.intensity.count - 1, Int(time / a.frameSeconds))
+            intensity = max(0.5, a.intensity[f])
+            sharpness = a.sharpness[f]
+        }
+        editHits("Add Hit") { $0.add(HapticHit(time: time, intensity: intensity, sharpness: sharpness), found: analysis?.transients ?? []) }
+        selectedHit = time
+        hitDraft = nil
+    }
+
+    /// Takes out the selected hit and selects the next, so a run of hits can be culled with Delete alone.
+    private func deleteSelectedHit() {
+        guard let time = selectedHit, hits.contains(where: { abs($0.time - time) <= HapticHitEdits.tolerance }) else { return }
+        editHits("Delete Hit") { $0.remove(at: time) }
+        let rest = hits
+        selectedHit = (rest.first { $0.time > time } ?? rest.last)?.time
+        hitDraft = nil
+    }
+
+    private func commitHit(_ hit: HapticHit) {
+        editHits("Change Hit") { $0.update(hit, found: isFound(hit.time)) }
+        hitDraft = nil
+    }
+
+    /// The selected hit's values with sliders, or how to edit hits when none is selected.
+    @ViewBuilder private func hitRow(_ hits: [HapticHit]) -> some View {
+        let current = selectedHit.flatMap { t in hits.first { abs($0.time - t) <= HapticHitEdits.tolerance } }
+        HStack(spacing: 12) {
+            Color.clear.frame(width: 118, height: 1)
+            if let current {
+                let hit = hitDraft.flatMap { abs($0.time - current.time) <= HapticHitEdits.tolerance ? $0 : nil } ?? current
+                HStack(spacing: 14) {
+                    Circle().fill(HitRuler.colour(hit.sharpness)).frame(width: 9, height: 9)
+                    Text("Hit at \(hit.time.formatted(.number.precision(.fractionLength(3)))) s")
+                        .font(.callout.monospacedDigit())
+                    hitSlider("Intensity", hit.intensity, help: "How hard the tap is") { var h = hit; h.intensity = $0; return h }
+                    hitSlider("Sharpness", hit.sharpness, help: "The tap's pitch: soft and round to crisp and bright") { var h = hit; h.sharpness = $0; return h }
+                    Spacer(minLength: 0)
+                    Button("Delete", systemImage: "trash", role: .destructive) { deleteSelectedHit() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .help("Take this hit out (Delete)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .glassEffect(.regular, in: .capsule)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else {
+                Text("Click a hit to edit it. Option-click the ruler to add one; ← and → step between hits.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if !settings.hitEdits.isEmpty {
+                    Button("Revert Hits", systemImage: "arrow.uturn.backward") {
+                        editHits("Revert Hits") { $0 = HapticHitEdits() }
+                    }
+                    .buttonStyle(.glass)
+                    .help("Back to the hits the converter found")
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: current?.time)
+    }
+
+    private func hitSlider(_ title: String, _ value: Double, help: String, with: @escaping (Double) -> HapticHit) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Slider(value: Binding(get: { value }, set: { v in
+                // A drag keeps a draft and commits once at the end; a keyboard or VoiceOver step commits at once.
+                if hitSliding { hitDraft = with(v) } else { commitHit(with(v)) }
+            }), in: 0...1) { editing in
+                hitSliding = editing
+                if !editing, let draft = hitDraft { commitHit(draft) }
+            }
+            .frame(width: 130)
+            Text("\(Int((value * 100).rounded())) %").font(.callout.monospacedDigit()).frame(width: 40, alignment: .trailing)
+        }
+        .help(help)
+        .accessibilityElement(children: .combine)
     }
 
     private func export() {
@@ -275,6 +423,11 @@ private struct HapticLane: View {
     var tint: Color
     /// Where hits were found, as fractions of the lane's length.
     var hits: [Double]
+    /// The transport's position as a fraction of the lane, nil past its end.
+    var playhead: Double?
+    var playing: Bool
+    /// Called with the fraction of the lane that was clicked or dragged to.
+    var seek: (Double) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -299,8 +452,220 @@ private struct HapticLane: View {
             }
             .frame(height: 64)
             .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+            .overlay(alignment: .leading) {
+                GeometryReader { geo in
+                    if let playhead {
+                        Capsule()
+                            .fill(playing ? Color.accentColor : Color.primary.opacity(0.5))
+                            .frame(width: 2, height: geo.size.height + 10)
+                            .offset(x: CGFloat(playhead) * geo.size.width - 1, y: -5)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .overlay {
+                // Click or drag along the lane to move the transport there.
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(.rect)
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                            guard geo.size.width > 0 else { return }
+                            seek(min(1, max(0, value.location.x / geo.size.width)))
+                        })
+                }
+            }
             .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Each hand's level at the playhead, read from the take: what the grips are doing right now, without a controller attached.
+private struct HandLevels: View {
+    var take: HapticTake
+    var playhead: Double
+    var playing: Bool
+
+    var body: some View {
+        let levels = take.fraction(at: playhead) == nil ? (left: Float(0), right: Float(0)) : take.levels(at: playhead)
+        HStack(spacing: 12) {
+            Label("Now", systemImage: playing ? "dot.radiowaves.left.and.right" : "pause.circle")
+                .frame(width: 118, alignment: .leading)
+                .foregroundStyle(playing ? .primary : .secondary)
+            VStack(spacing: 5) {
+                bar("L", levels.left, .teal)
+                bar("R", levels.right, .orange)
+            }
+        }
+        .opacity(playing ? 1 : 0.6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hand levels at the playhead")
+        .accessibilityValue("Left \(percent(levels.left)), right \(percent(levels.right))")
+    }
+
+    private func bar(_ name: String, _ level: Float, _ tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Text(name).font(.caption2.monospaced()).foregroundStyle(.secondary)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule().fill(tint.gradient).frame(width: geo.size.width * CGFloat(min(1, max(0, level))))
+                }
+            }
+            .frame(height: 8)
+            Text(percent(level)).font(.caption2.monospacedDigit()).frame(width: 36, alignment: .trailing)
+        }
+        .animation(.linear(duration: 0.05), value: level)
+    }
+
+    private func percent(_ level: Float) -> String { "\(Int((min(1, max(0, level)) * 100).rounded())) %" }
+}
+
+/// The hits along the take: a tick per hit, as tall as the hit is strong and coloured by its sharpness, under a seconds grid
+/// that keeps its labels apart at any width. Click a tick to select it, Option-click to add a hit, click elsewhere to seek.
+private struct HitRuler: View {
+    var hits: [HapticHit]
+    var seconds: Double
+    var selected: Double?
+    /// The transport's position as a fraction of the take, nil past its end.
+    var playhead: Double?
+    var playing: Bool
+    var select: (HapticHit?) -> Void
+    var add: (Double) -> Void
+    var seek: (Double) -> Void
+    var step: (_ forward: Bool) -> Void
+    var delete: () -> Void
+    @FocusState private var focused: Bool
+
+    private static let labelBand: CGFloat = 14
+    /// How near a click must land to a tick to pick it, in points.
+    private static let reach: CGFloat = 6
+
+    /// Soft taps are a deep blue, sharp ones a bright amber.
+    static func colour(_ sharpness: Double) -> Color {
+        let s = min(1, max(0, sharpness))
+        return Color(hue: 0.62 - 0.53 * s, saturation: 0.72, brightness: 0.78 + 0.2 * s)
+    }
+
+    private func isSelected(_ hit: HapticHit) -> Bool {
+        selected.map { abs($0 - hit.time) <= HapticHitEdits.tolerance } ?? false
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Label("Hits", systemImage: "bolt")
+                .frame(width: 118, alignment: .leading)
+            GeometryReader { geo in
+                let size = geo.size
+                ruler(size)
+                    .overlay(alignment: .leading) { playheadMark(size) }
+                    .contentShape(.rect)
+                    .onTapGesture(coordinateSpace: .local) { point in tap(point, width: size.width) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Hits")
+                    .accessibilityHint("Left and right arrows step between hits; Delete removes the selected hit")
+                    .accessibilityChildren { tickElements(size) }
+            }
+            .frame(height: 46)
+            .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor.opacity(focused ? 0.7 : 0), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            }
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(.leftArrow) { step(false); return .handled }
+            .onKeyPress(.rightArrow) { step(true); return .handled }
+            .onKeyPress(.escape) {
+                guard selected != nil else { return .ignored }
+                select(nil)
+                return .handled
+            }
+            .onDeleteCommand { delete() }
+        }
+    }
+
+    private func x(_ time: Double, _ width: CGFloat) -> CGFloat {
+        seconds > 0 ? CGFloat(time / seconds) * width : 0
+    }
+
+    private func ruler(_ size: CGSize) -> some View {
+        Canvas { context, size in
+            let band = Self.labelBand
+            let step = HapticRuler.step(seconds: seconds, width: size.width)
+            // The grid: a line and a label each step, a fainter line half way.
+            for mark in HapticRuler.marks(seconds: seconds, step: step / 2) {
+                let px = x(mark, size.width)
+                let major = abs((mark / step).rounded() - mark / step) < 1e-6
+                context.fill(Path(CGRect(x: px - 0.25, y: major ? band - 2 : band + 4, width: 0.5, height: size.height)),
+                             with: .color(.secondary.opacity(major ? 0.32 : 0.16)))
+                if major, px < size.width - 18 {
+                    context.draw(Text(HapticRuler.label(mark, step: step)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary),
+                                 at: CGPoint(x: px + 3, y: 1), anchor: .topLeading)
+                }
+            }
+            // The ticks, from the floor up.
+            let room = size.height - band - 4
+            for hit in hits {
+                let px = x(hit.time, size.width)
+                let h = 4 + CGFloat(min(1, max(0, hit.intensity))) * (room - 4)
+                let tick = CGRect(x: px - 1.5, y: size.height - 2 - h, width: 3, height: h)
+                if isSelected(hit) {
+                    context.fill(Path(roundedRect: tick.insetBy(dx: -3.5, dy: -3), cornerRadius: 5), with: .color(.accentColor.opacity(0.28)))
+                    context.fill(Path(ellipseIn: CGRect(x: px - 3, y: tick.minY - 9, width: 6, height: 6)), with: .color(.accentColor))
+                }
+                context.fill(Path(roundedRect: tick, cornerRadius: 1.5), with: .color(Self.colour(hit.sharpness)))
+            }
+        }
+    }
+
+    @ViewBuilder private func playheadMark(_ size: CGSize) -> some View {
+        if let playhead {
+            Capsule()
+                .fill(playing ? Color.accentColor : Color.primary.opacity(0.5))
+                .frame(width: 2, height: size.height)
+                .offset(x: CGFloat(playhead) * size.width - 1)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// One accessibility element per tick, where the tick is, so VoiceOver can read and pick each hit.
+    private func tickElements(_ size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(hits, id: \.time) { hit in
+                Color.clear
+                    .frame(width: 10, height: size.height)
+                    .offset(x: x(hit.time, size.width) - 5)
+                    .accessibilityElement()
+                    .accessibilityLabel("Hit at \(hit.time.formatted(.number.precision(.fractionLength(2)))) seconds")
+                    .accessibilityValue("Intensity \(Int((hit.intensity * 100).rounded())) %, sharpness \(Int((hit.sharpness * 100).rounded())) %")
+                    .accessibilityAddTraits(isSelected(hit) ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { select(hit) }
+                    .accessibilityAction(named: "Delete") {
+                        select(hit)
+                        delete()
+                    }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func tap(_ point: CGPoint, width: CGFloat) {
+        focused = true
+        guard width > 0, seconds > 0 else { return }
+        let fraction = min(1, max(0, point.x / width))
+        if NSEvent.modifierFlags.contains(.option) {
+            add(fraction * seconds)
+            return
+        }
+        let time = fraction * seconds
+        if let hit = HapticHit.nearest(to: time, in: hits, within: Double(Self.reach / width) * seconds) {
+            select(hit)
+        } else {
+            select(nil)
+            seek(fraction)
+        }
     }
 }

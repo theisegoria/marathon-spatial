@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "Common.hpp"
 
@@ -40,13 +41,25 @@ private:
     }
 };
 
-// Binaural decode: for each ear and ambisonic channel, a partitioned filter. Built by magnitude least squares (Schoerkhuber,
-// Zaunschirm and Hoeldrich 2018): exact least squares where a truncated order can hold the phase, and where it cannot, the
-// magnitude is matched and the phase is left free, which keeps timbre and interaural level at low orders.
+// How the binaural decode is designed. The values match ms_binaural_decoder.
+enum class DecoderMethod : std::uint32_t {
+    LeastSquares = 1,     // Complex least squares at every frequency.
+    MagLs = 2,            // Least squares below the cut-on, magnitude least squares above it.
+    MagLsCovariance = 3,  // MagLs, then the diffuse-field covariance of both ears matched to the set's above the cut-on.
+};
+
+// Binaural decode: for each ear and ambisonic channel, a partitioned filter. With magnitude least squares (Schoerkhuber,
+// Zaunschirm and Hoeldrich 2018) the filters are exact least squares where a truncated order can hold the phase, and where it
+// cannot, the magnitude is matched and the phase is left free, which keeps timbre and interaural level at low orders. The
+// diffuse-field covariance constraint (Zaunschirm, Schoerkhuber and Hoeldrich 2018) then gives a diffuse field the set's
+// interaural coherence and energy at each ear.
 struct AmbisonicDecoder {
     std::uint32_t order{}, channels{}, blockFrames{}, partitions{};
     std::uint32_t latencyFrames{};
+    DecoderMethod method{DecoderMethod::MagLs};
     Aligned<float> re, im;  // [ear][channel][partition][blockFrames]
+    // Gram matrix of the filters, summed over both ears: a^T G a is the energy at the ears of white noise encoded with gains a.
+    float gram[kMaxChannels * kMaxChannels]{};
     const float* spectrumRe(std::uint32_t ear, std::uint32_t channel, std::uint32_t partition) const noexcept {
         return re.data() + (((static_cast<std::size_t>(ear) * channels + channel) * partitions + partition) * blockFrames);
     }
@@ -55,6 +68,22 @@ struct AmbisonicDecoder {
     }
 };
 
-std::unique_ptr<AmbisonicDecoder> buildDecoder(const hrtf::HrtfSet& set, std::uint32_t order, std::uint32_t blockFrames);
+// The filters of a decode before partitioning, with what they were fitted to. Control side: allocates.
+struct DecoderDesign {
+    std::uint32_t order{}, channels{}, directions{}, fftSize{}, bins{};
+    DecoderMethod method{};
+    double shift{}, meanDelay{};  // Samples: every target carries a delay of shift plus its own onset less meanDelay.
+    double cutoffHz{};            // Magnitude least squares cut-on, 0 for least squares.
+    double transitionLowHz{}, transitionHighHz{};  // The half octave over which the magnitude fit fades in.
+    std::vector<float> Y;         // [direction][channel], the encoder at the set's directions
+    std::vector<float> hRe, hIm;  // [ear][bin][direction], the set's spectra with the delays above
+    std::vector<float> filters;   // [ear][channel][fftSize] impulse responses
+};
+
+// The magnitude least squares cut-on for an order: N c / (2 pi a), held between 1.5 and 2 kHz.
+double magLsCutoffHz(std::uint32_t order, float headRadius);
+std::unique_ptr<DecoderDesign> designDecoder(const hrtf::HrtfSet& set, std::uint32_t order, DecoderMethod method);
+std::unique_ptr<AmbisonicDecoder> buildDecoder(const hrtf::HrtfSet& set, std::uint32_t order, std::uint32_t blockFrames,
+                                               DecoderMethod method = DecoderMethod::MagLs);
 
 }  // namespace mspatial::core

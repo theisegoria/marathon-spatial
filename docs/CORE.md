@@ -57,9 +57,20 @@ a table of the rigid sphere (Duda and Martens 1998) relative to the measured dis
 
 ## Ambisonics
 
-ACN/SN3D up to order 7. Rotation is by Ivanic and Ruedenberg's recursion. The binaural decode is built from the selected set by
-magnitude least squares: exact least squares below N c / (2 pi a), matched magnitude with free phase above it, with the phase
-carried forward and advanced by the common delay so high frequencies stay aligned in time with low ones.
+ACN/SN3D up to order 7. Rotation is by Ivanic and Ruedenberg's recursion. The binaural decode is built from the selected set when
+it is selected (control side), by the method in `ms_engine_desc.binaural_decoder`:
+
+- Least squares: the complex least-squares fit at every frequency. At orders 1 to 3 it loses most of the energy above a few kHz.
+- MagLS (Schoerkhuber, Zaunschirm and Hoeldrich 2018): least squares below a cut-on of N c / (2 pi a) held between 1.5 and 2 kHz,
+  and above it a fit to |H| only, by eight alternating projections per bin started from the phase of the previous bin's solution
+  advanced by the common delay, so high frequencies stay aligned in time with low ones. The complex target fades into the
+  magnitude-only one over a raised-cosine half octave around the cut-on.
+- MagLS with the diffuse-field covariance constraint (Zaunschirm, Schoerkhuber and Hoeldrich 2018), selectable (plain MagLS is the default since 17 Nov 2026: the covariance step costs per-direction accuracy that 7.1.4 beds need, and room tails already get the set's coherence): above the cut-on
+  each bin's two ear filters are mixed by the 2 x 2 matrix closest to identity that gives a diffuse field the set's interaural
+  covariance (Vilkamo, Baeckstroem and Kuntz 2013), so coherence and energy at each ear match the set's. It costs some
+  per-direction magnitude accuracy against plain MagLS. Faded in with the magnitude fit; order 0 skips it.
+
+The decoder's Gram matrix, which source extent uses, is computed from whichever filters were designed.
 
 ## Measurements
 

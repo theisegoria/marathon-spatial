@@ -164,6 +164,13 @@ public struct SoundSource: Codable, Hashable, Sendable, Identifiable {
     public var airAbsorption = true
     public var nearField = true
     public var reflections = true
+    /// How wide the source sounds, 0 (a point) to 180 degrees at the listener: an engine, a waterfall, a crowd. Nil is a point;
+    /// absent in documents from before it existed.
+    public var widthDegrees: Double?
+    public var width: Double {
+        get { widthDegrees ?? 0 }
+        set { widthDegrees = min(180, max(0, newValue)) }
+    }
 
     public init(name: String, position: Vec3, content: SourceContent = .none) {
         self.name = name; self.position = position; self.content = content
@@ -280,6 +287,11 @@ public struct AmbisonicBed: Codable, Hashable, Sendable, Identifiable {
 
     public init(name: String, clip: UUID) { self.name = name; self.clip = clip }
 
+    /// Two channels play as plain stereo, fixed to the head, as music and cinematics do in a game.
+    public static func isStereo(channels: Int) -> Bool { channels == 2 }
+    /// A clip a bed can play: a whole ambisonic order, or stereo.
+    public static func canPlay(channels: Int) -> Bool { isStereo(channels: channels) || order(channels: channels) != nil }
+
     /// The order a channel count represents, when it is a whole one.
     public static func order(channels: Int) -> Int? {
         let root = Int(Double(channels).squareRoot().rounded())
@@ -360,12 +372,85 @@ public struct RenderSettings: Codable, Hashable, Sendable {
     public var virtualBass: Double?
     /// The listener's head width, ear to ear, 0.12 to 0.18 m; the set's interaural delays are fitted to it. Nil keeps the set's own.
     public var headWidthMetres: Double?
+    /// How hrtfSet was chosen, when a Find My HRTF test chose it. Absent in older documents and when the set was picked by hand.
+    public var hrtfFit: HRTFFitRecord?
     /// Headphones: a quiet living-room tail under everything, in dB (-40 to 0), which brings dry sounds out of the head. Nil is off:
     /// a project's own room usually does that job.
     public var roomFloorDB: Double?
+    /// Headphones: the room the floor matches (the listener's own). Nil is Default, the plain floor at `roomFloorDB`; absent in
+    /// older documents.
+    public var listeningRoom: ListeningRoom?
+    /// Headphones: false turns off head-orientation prediction. Nil is on (the library's default); absent in older documents.
+    public var headPrediction: Bool?
+    /// Headphones: the listener's parametric correction (an Equalizer APO / AutoEq file's text) and the file's name. Nil is off.
+    public var headphoneEQ: HeadphoneEQ?
     /// The cut-off below which the speakers are taken to be silent: a laptop about 160 Hz, small desk speakers about 90 Hz.
     public var virtualBassCutoffHz: Double?
+    /// Output dynamics, quiet-listening compensation and the stereo virtualizer. Nil is all off, and nothing is written until one
+    /// is changed; absent in older documents.
+    public var outputProcessing: OutputProcessing?
+    public var processing: OutputProcessing {
+        get { outputProcessing ?? OutputProcessing() }
+        set { outputProcessing = newValue }
+    }
     public init() {}
+}
+
+/// The engine's output dynamics, as a game's audio menu offers them.
+public enum DynamicsPreset: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+    case off, cinematic, night, smallSpeakers
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .cinematic: "Cinematic"
+        case .night: "Night"
+        case .smallSpeakers: "Small speakers"
+        }
+    }
+    public var summary: String {
+        switch self {
+        case .off: "The full dynamic range, untouched."
+        case .cinematic: "Gentle compression: loud moments a little tamer, the mix a little denser."
+        case .night: "Quiet passages up and loud ones down, for late play at low volume."
+        case .smallSpeakers: "Dense and quick, for laptop and controller speakers."
+        }
+    }
+}
+
+/// What happens to the finished mix on its way out. Every field decodes when absent, so later additions keep documents opening.
+public struct OutputProcessing: Codable, Hashable, Sendable {
+    public var dynamics: DynamicsPreset = .off
+    /// Loudness normalisation toward this short-term loudness, LUFS (-40 to -5). Nil is off.
+    public var loudnessTargetLUFS: Double?
+    /// Equal-loudness compensation: as the master volume goes down, the bass and treble the ear loses are restored.
+    public var quietListening = false
+    /// Headphones: plain stereo played as two speakers in front of the listener instead of inside the head.
+    public var virtualizer = false
+    /// Each virtual speaker's angle off centre, 10 to 45 degrees.
+    public var virtualizerAngleDegrees = 30.0
+    /// The virtual speakers' room, 0 (anechoic) to 1.
+    public var virtualizerRoom = 0.25
+
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case dynamics, loudnessTargetLUFS, quietListening, virtualizer, virtualizerAngleDegrees, virtualizerRoom
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = OutputProcessing()
+        dynamics = (try? c.decodeIfPresent(DynamicsPreset.self, forKey: .dynamics)) ?? d.dynamics
+        loudnessTargetLUFS = try c.decodeIfPresent(Double.self, forKey: .loudnessTargetLUFS)
+        quietListening = try c.decodeIfPresent(Bool.self, forKey: .quietListening) ?? d.quietListening
+        virtualizer = try c.decodeIfPresent(Bool.self, forKey: .virtualizer) ?? d.virtualizer
+        virtualizerAngleDegrees = try c.decodeIfPresent(Double.self, forKey: .virtualizerAngleDegrees) ?? d.virtualizerAngleDegrees
+        virtualizerRoom = try c.decodeIfPresent(Double.self, forKey: .virtualizerRoom) ?? d.virtualizerRoom
+    }
+
+    /// Nothing on: the output is the engine's own.
+    public var isNeutral: Bool { dynamics == .off && loudnessTargetLUFS == nil && !quietListening && !virtualizer }
 }
 
 public struct SpatialProject: Codable, Hashable, Sendable {
@@ -409,4 +494,12 @@ public struct SpatialProject: Codable, Hashable, Sendable {
         p.sources.append(s)
         return p
     }
+}
+
+/// A headphone correction as the listener supplied it: kept as text, so a project carries it and the library parses it.
+public struct HeadphoneEQ: Codable, Hashable, Sendable {
+    public var name: String
+    public var text: String
+    public var enabled = true
+    public init(name: String, text: String) { self.name = name; self.text = text }
 }

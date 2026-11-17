@@ -12,8 +12,13 @@
 #include "../../../../../include/marathon_spatial/marathon_spatial_bass.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_room.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_apple.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_eq.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_dynamics.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_loudness.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_virtualizer.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_output.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_physics.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_hrtf_catalogue.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -50,6 +55,17 @@ typedef struct studio_reverb studio_reverb;
 studio_reverb* studio_reverb_create(ms_acoustics* acoustics, uint32_t max_frames);
 void studio_reverb_destroy(studio_reverb* reverb);
 void studio_reverb_bus(void* reverb, float* left, float* right, uint32_t frames, uint64_t frame);
+
+/* The master bus's processor: the room floor's tail (when on), then equal-loudness compensation (a bit-exact passthrough while
+   disabled). Both objects stay owned by the caller and must outlive the chain. Flags change from any thread; process never waits. */
+typedef struct studio_master_chain studio_master_chain;
+studio_master_chain* studio_master_chain_create(ms_room_floor* floor, ms_loudness_comp* comp);
+void studio_master_chain_destroy(studio_master_chain* chain);
+void studio_master_chain_set(studio_master_chain* chain, int room_floor, int compensation);
+void studio_master_chain_process(void* chain, float* left, float* right, uint32_t frames, uint64_t frame);
+
+/* An ms_bus_processor running an ms_virtualizer (user) in place on the bus's pair. */
+void studio_virtualizer_bus(void* virtualizer, float* left, float* right, uint32_t frames, uint64_t frame);
 
 #if defined(__cplusplus)
 }

@@ -10,6 +10,7 @@
 #include "marathon_spatial/marathon_spatial.h"
 #include "marathon_spatial/marathon_spatial_acoustics.h"
 #include "marathon_spatial/marathon_spatial_bass.h"
+#include "marathon_spatial/marathon_spatial_eq.h"
 #include "marathon_spatial/marathon_spatial_physics.h"
 
 namespace {
@@ -397,7 +398,71 @@ void headFit() {
     ms_hrtf_release(sphere);
 }
 
+// Headphone correction: an AutoEq file parses, and its filters shape the engine's output.
+void outputEq() {
+    const char* file =
+        "Preamp: -6.2 dB\r\n"
+        "Filter 1: ON LSC Fc 105 Hz Gain 5.0 dB Q 0.70\n"
+        "Filter 2: ON PK Fc 1000 Hz Gain 6.0 dB Q 1.41\n"
+        "Filter 3: OFF PK Fc 3000 Hz Gain -9.0 dB Q 2.0\n"
+        "Filter 4: ON HSC Fc 10000 Hz Gain -3.5 dB Q 0.70\n"
+        "Filter 5: ON PK Fc 6000 Hz Gain -2 dB\n";
+    ms_output_eq eq{};
+    check(ms_output_eq_parse(file, &eq) == MS_OK, "an AutoEq file parses");
+    check(eq.count == 4 && std::fabs(eq.preamp_db + 6.2f) < 1e-4f, "four filters on, the OFF one skipped, and the preamp");
+    check(eq.filters[0].type == MS_EQ_LOW_SHELF && eq.filters[1].type == MS_EQ_PEAK && eq.filters[2].type == MS_EQ_HIGH_SHELF, "types");
+    check(std::fabs(eq.filters[1].hz - 1000.0f) < 1e-3f && std::fabs(eq.filters[1].gain_db - 6.0f) < 1e-4f && std::fabs(eq.filters[1].q - 1.41f) < 1e-4f, "values");
+    check(std::fabs(eq.filters[3].q - 0.707f) < 1e-4f, "a filter without Q takes 0.707");
+    check(ms_output_eq_parse("hello\n", &eq) == MS_ERR_BAD_FILE, "a file with no filters is refused");
+    // A 1 kHz tone through a +6 dB peak at 1 kHz with no preamp: 6 dB up; turned off, as it was.
+    const auto level = [](const ms_output_eq* q) {
+        ms_engine_desc d;
+        ms_engine_desc_default(&d);
+        d.sample_rate = kRate;
+        d.limiter = 0;
+        ms_engine* e = nullptr;
+        ms_engine_create(&d, &e);
+        std::vector<float> tone(48000);
+        for (std::size_t n = 0; n < tone.size(); ++n) tone[n] = 0.1f * static_cast<float>(std::sin(2.0 * M_PI * 1000.0 * double(n) / kRate));
+        ms_buffer b;
+        ms_source s;
+        ms_buffer_create(e, tone.data(), tone.size(), 1, kRate, &b);
+        ms_source_create(e, &s);
+        ms_source_params p;
+        ms_source_params_default(&p);
+        p.distance_model = MS_DISTANCE_NONE;
+        p.doppler = 0.0f;
+        ms_source_set_params(e, s, &p);
+        ms_source_set_buffer(e, s, b, 0, 0);
+        ms_source_play(e, s, 0);
+        if (q) check(ms_engine_set_output_eq(e, q) == MS_OK, "the correction is accepted");
+        ms_engine_commit(e);
+        std::vector<float> l(38400), r(38400);
+        ms_engine_render(e, l.data(), r.data(), 38400);
+        ms_engine_destroy(e);
+        double sum = 0;
+        for (std::size_t n = 19200; n < l.size(); ++n) sum += double(l[n]) * l[n];
+        return std::sqrt(sum / 19200.0);
+    };
+    ms_output_eq peak{};
+    peak.count = 1;
+    peak.filters[0] = {MS_EQ_PEAK, 1000.0f, 6.0f, 1.41f};
+    const double flat = level(nullptr), lifted = level(&peak);
+    std::printf("  headphone correction at 1 kHz: %+.2f dB\n", 20.0 * std::log10(lifted / flat));
+    check(std::fabs(20.0 * std::log10(lifted / flat) - 6.0) < 0.3, "a +6 dB peak lifts its frequency 6 dB");
+    ms_output_eq bad = peak;
+    bad.filters[0].hz = 5.0f;
+    ms_engine_desc d;
+    ms_engine_desc_default(&d);
+    ms_engine* e = nullptr;
+    ms_engine_create(&d, &e);
+    check(ms_engine_set_output_eq(e, &bad) == MS_ERR_INVALID_ARGUMENT, "a 5 Hz filter is refused");
+    check(ms_engine_set_output_eq(e, nullptr) == MS_OK, "and off is fine");
+    ms_engine_destroy(e);
+}
+
 int main() {
+    outputEq();
     headFit();
     seatMeasurement();
     virtualBassOnTheOutput();

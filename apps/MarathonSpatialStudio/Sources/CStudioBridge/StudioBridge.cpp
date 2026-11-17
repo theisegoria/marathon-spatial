@@ -4,7 +4,9 @@
 #include "../../../../include/marathon_spatial/physics/Modal.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <exception>
+#include <new>
 #include <vector>
 
 namespace physics = mspatial::physics;
@@ -110,4 +112,40 @@ extern "C" void studio_reverb_bus(void* user, float* left, float* right, uint32_
     ms_acoustics_reverb_process(reverb.acoustics, inputs, lefts, rights, frames);
     std::copy_n(outLeft, frames, left);
     std::copy_n(outRight, frames, right);
+}
+
+struct studio_master_chain {
+    ms_room_floor* floor;
+    ms_loudness_comp* comp;
+    std::atomic<int> roomFloor{0};
+    std::atomic<int> compensation{0};
+};
+
+extern "C" studio_master_chain* studio_master_chain_create(ms_room_floor* floor, ms_loudness_comp* comp) {
+    if (!floor || !comp) return nullptr;
+    return new (std::nothrow) studio_master_chain{floor, comp};
+}
+
+extern "C" void studio_master_chain_destroy(studio_master_chain* chain) { delete chain; }
+
+extern "C" void studio_master_chain_set(studio_master_chain* chain, int room_floor, int compensation) {
+    if (!chain) return;
+    chain->roomFloor.store(room_floor, std::memory_order_relaxed);
+    chain->compensation.store(compensation, std::memory_order_relaxed);
+}
+
+extern "C" void studio_master_chain_process(void* user, float* left, float* right, uint32_t frames, uint64_t frame) {
+    auto* chain = static_cast<studio_master_chain*>(user);
+    if (!chain || !left || !right) return;
+    if (chain->roomFloor.load(std::memory_order_relaxed)) ms_room_floor_process(chain->floor, left, right, frames, frame);
+    if (chain->compensation.load(std::memory_order_relaxed)) {
+        float* io[2] = {left, right};
+        ms_loudness_comp_process(chain->comp, io, frames);
+    }
+}
+
+extern "C" void studio_virtualizer_bus(void* user, float* left, float* right, uint32_t frames, uint64_t) {
+    if (!user || !left || !right) return;
+    float* io[2] = {left, right};
+    ms_virtualizer_process(static_cast<ms_virtualizer*>(user), io, frames);
 }

@@ -349,6 +349,7 @@ struct RoomCanvas: View {
             let frame = ProjectCompiler.frame(project: project, time: session.playhead)
             for source in project.sources {
                 let p = frame.sources.first { $0.id == source.id }?.position ?? source.position
+                drawWidth(&context, source, position: p, listener: frame.listenerPosition)
                 drawSource(&context, source, position: p)
             }
             for body in project.bodies { drawBody(&context, body) }
@@ -429,6 +430,20 @@ struct RoomCanvas: View {
         let a = map.point(d.0), z = map.point(d.1)
         let r = CGRect(x: min(a.x, z.x), y: min(a.y, z.y), width: abs(a.x - z.x), height: abs(a.y - z.y))
         c.stroke(Path(r), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+    }
+
+    /// A wide source: a soft arc, centred on the listener, across the angle the source fills.
+    private func drawWidth(_ c: inout GraphicsContext, _ s: SoundSource, position: Vec3, listener: Vec3) {
+        guard s.width >= 1 else { return }
+        let m = map.point(listener), q = map.point(position)
+        let dx = q.x - m.x, dy = q.y - m.y, r = (dx * dx + dy * dy).squareRoot()
+        guard r > 4 else { return }
+        let mid = atan2(dy, dx), half = s.width * .pi / 360
+        var arc = Path()
+        arc.addArc(center: m, radius: r, startAngle: .radians(mid - half), endAngle: .radians(mid + half), clockwise: false)
+        let tint = s.muted ? Color.secondary : Palette.sourceTint
+        c.stroke(arc, with: .color(tint.opacity(0.18)), style: StrokeStyle(lineWidth: 10, lineCap: .round))
+        c.stroke(arc, with: .color(tint.opacity(0.55)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
     }
 
     private func drawSource(_ c: inout GraphicsContext, _ s: SoundSource, position: Vec3) {

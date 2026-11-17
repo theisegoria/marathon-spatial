@@ -5,6 +5,7 @@
 #include <mach/mach_time.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 using namespace mspatial::core;
@@ -34,9 +35,39 @@ inline bool finiteBlock(const float* x, std::uint32_t n) noexcept {
 // Blocks the ambisonic mix keeps decoding after its last input: the binaural decoder's filter length, or a block or two of a speaker matrix.
 inline std::uint32_t mixHoldBlocks(const ms_engine& e) noexcept { return e.speakers ? 2 : e.decoder ? e.decoder->partitions + 2 : 0; }
 
-inline Quat unpackQuat(std::uint64_t v) noexcept {
-    const auto unpack = [](std::uint64_t bits) { return static_cast<float>(static_cast<std::int16_t>(bits & 0xffffu)) / 32767.0f; };
-    return normalized(Quat{unpack(v), unpack(v >> 16), unpack(v >> 32), unpack(v >> 48)});
+// The head pose for this block, read fresh at its start, and the motion-to-sound statistics. The pose's age is the call's render time
+// less its sensor time; render-to-ear is the call's lead to its first frame at the ear, plus the frames between that and this block,
+// plus the canceller's modelling delay; for orientation also the lag of the direction smoothing and half a block, to the middle of
+// the block where its crossfade from the last filters to the new ones is half done. A timed pose is extrapolated by all of it.
+Quat headForBlock(ms_engine& e) noexcept {
+    HeadPoseSample pose;
+    if (e.headPose.read(pose)) e.lastPose = pose;
+    else pose = e.lastPose;
+    const double ear = e.callEar + static_cast<double>(e.frame - e.callFirstFrame) / e.rate +
+                       (e.crosstalk ? static_cast<double>(e.crosstalk->latencyFrames) / e.rate : 0.0);
+    const auto since = [&](std::uint64_t t) { return static_cast<double>(static_cast<std::int64_t>(e.callRender - t)) * e.ticksToSeconds; };
+    if (e.crosstalk && e.crosstalk->measuredHostTime) {
+        const double age = since(e.crosstalk->measuredHostTime);
+        e.cancellerLatency.record(static_cast<float>((age + ear) * 1e3), static_cast<float>(age * 1e3), static_cast<float>(ear * 1e3), 0.0f);
+    }
+    if (e.speakers || pose.time == 0) return pose.q;
+    const double age = since(pose.time);
+    // Each source's head-relative direction is smoothed once per block (smoothing_seconds), which lags a steady turn by (1 - a) / a
+    // blocks: part of the time to the ear for a head movement.
+    const double smoothingLag = e.smoothing > 0.0f && e.smoothing < 1.0f ? (1.0 - e.smoothing) / e.smoothing * e.B / e.rate : 0.0;
+    // The block crossfades from the last filters to the new ones, so a new pose is half heard at its middle: the time it is heard.
+    const double headEar = ear + smoothingLag + 0.5 * e.B / e.rate;
+    Quat q = pose.q;
+    float predicted = 0.0f;
+    const HeadPredictionSettings& p = e.prediction;
+    if (pose.predictable && p.enabled.load(std::memory_order_relaxed) && age < 0.25) {
+        const float maxHorizon = p.maxHorizon.load(std::memory_order_relaxed);
+        const float horizon = std::clamp(static_cast<float>(age + headEar), 0.0f, maxHorizon);
+        q = predictOrientation(q, pose.omega, horizon, p.maxRate.load(std::memory_order_relaxed) * maxHorizon, p.knee.load(std::memory_order_relaxed));
+        predicted = horizon * 1e3f;
+    }
+    e.headLatency.record(static_cast<float>((age + headEar) * 1e3), static_cast<float>(age * 1e3), static_cast<float>(headEar * 1e3), predicted);
+    return q;
 }
 
 float distanceGain(const ms_source_params& p, float d) noexcept {
@@ -99,6 +130,8 @@ inline float interpolateDelay(const HrtfSet& set, const Neighbours& n, std::uint
 
 namespace {
 
+bool startCrosstalkSlow(ms_engine& e, const CrosstalkFilter* incoming);
+
 void clearBiquads(RenderSource& s) {
     for (Biquad& q : s.stages) q = Biquad{};
     for (float& v : s.stageValue) v = NAN;
@@ -131,8 +164,49 @@ void resetSource(RenderSource& s) {
     s.peak = 0.0f;
     std::memset(s.encode, 0, sizeof s.encode);
     s.haveSpeakerGain = false;
+    s.extentCentre = 1.0f;
+    s.extentSpread = 0.0f;
     clearBiquads(s);
 }
+
+// Source extent decorrelators: one sparse velvet-noise filter per spread point (Alary, Politis and Valimaki 2017). One tap of
+// random sign falls at a random place in each of kExtentTaps equal segments of kExtentHistory frames, with a gain decaying
+// 18 dB over the length; the gains are scaled to unit energy, so each point carries the energy of its input. Different
+// seeds give filters whose outputs are nearly uncorrelated with each other and with the input, so the spread points neither
+// comb with each other nor with the centre.
+struct Velvet {
+    std::uint32_t delay[kExtentTaps];
+    float gain[kExtentTaps];
+};
+constexpr float constexprSqrt(float x) {
+    float r = x > 1.0f ? x : 1.0f;
+    for (int i = 0; i < 40; ++i) r = 0.5f * (r + x / r);
+    return r;
+}
+constexpr std::array<Velvet, kExtentPoints> makeVelvet() {
+    std::array<Velvet, kExtentPoints> table{};
+    std::uint32_t state = 0x2545F491u;
+    constexpr std::uint32_t segment = kExtentHistory / kExtentTaps;
+    constexpr float decay = 0.87096359f;  // 10^(-18 / 20 / 15): -18 dB from the first tap to the last.
+    for (std::uint32_t p = 0; p < kExtentPoints; ++p) {
+        float g = 1.0f, energy = 0.0f;
+        for (std::uint32_t k = 0; k < kExtentTaps; ++k) {
+            state = state * 1664525u + 1013904223u;
+            const std::uint32_t place = (state >> 8) % segment;
+            state = state * 1664525u + 1013904223u;
+            const float sign = (state >> 31) ? -1.0f : 1.0f;
+            table[p].delay[k] = 1 + k * segment + place;  // 1 to kExtentHistory: never the current frame itself.
+            if (table[p].delay[k] > kExtentHistory) table[p].delay[k] = kExtentHistory;
+            table[p].gain[k] = sign * g;
+            energy += g * g;
+            g *= decay;
+        }
+        const float scale = 1.0f / constexprSqrt(energy);
+        for (float& v : table[p].gain) v *= scale;
+    }
+    return table;
+}
+constexpr std::array<Velvet, kExtentPoints> kVelvet = makeVelvet();
 
 void releaseVoice(ms_engine& e, RenderSource& s) {
     if (!s.voice) return;
@@ -337,6 +411,8 @@ void processCommands(ms_engine& e) {
                 break;
             }
             case CommandType::SetCrosstalk: {
+                const auto* incoming = static_cast<const CrosstalkFilter*>(c.pointer);
+                if (startCrosstalkSlow(e, incoming)) break;
                 if (e.retiringCrosstalk) (void)e.retired.push({Retired::Kind::Crosstalk, const_cast<CrosstalkFilter*>(e.retiringCrosstalk), nullptr});
                 e.retiringCrosstalk = e.previousCrosstalk;
                 e.previousCrosstalk = e.crosstalk;
@@ -755,6 +831,99 @@ void renderSpeakers(ms_engine& e, RenderSource& s, const float* mono, float mixF
     e.opReal += static_cast<std::uint64_t>(N) * B;
 }
 
+// Energy at the ears (or speakers) of white noise encoded into the mix with gains a, for keeping a wide source as loud as
+// a point. 0 when nothing decodes the mix.
+float mixEnergy(const ms_engine& e, const float* a) noexcept {
+    if (e.speakers) {
+        const std::uint32_t C = std::min(e.C, e.layout->decodeChannels());
+        float sum = 0.0f;
+        for (std::uint32_t k = 0; k < e.speakers; ++k) {
+            float feed = 0.0f;
+            vDSP_dotpr(e.layout->decodeRow(k), 1, a, 1, &feed, C);
+            sum += feed * feed;
+        }
+        return sum;
+    }
+    if (!e.decoder) return 0.0f;
+    const std::uint32_t C = std::min(e.C, e.decoder->channels);
+    float sum = 0.0f;
+    for (std::uint32_t i = 0; i < C; ++i) {
+        float row = 0.0f;
+        vDSP_dotpr(e.decoder->gram + static_cast<std::size_t>(i) * kMaxChannels, 1, a, 1, &row, C);
+        sum += a[i] * row;
+    }
+    return sum;
+}
+
+// The spread part of a wide source: kExtentPoints decorrelated copies of its signal, encoded into the ambisonic mix at
+// directions evenly across its width around its own direction. Each point is blurred to a cap (the order weights of a
+// uniform spherical cap), so the spread has no sharp image of its own, and the spread's gain is set so the spread carries
+// `fraction` of the energy a point at the centre would put at the ears. The history holds this block at kExtentHistory.
+void renderExtent(ms_engine& e, RenderSource& s, float extentDegrees, float fraction, Vec3 direction, float productFrom, float product,
+                  bool starting) {
+    const std::uint32_t B = e.B, C = e.C, order = e.desc.ambisonic_order;
+    const float extent = std::clamp(extentDegrees, 0.0f, 180.0f) * (kPi / 180.0f);
+    const float spreadFrom = starting ? -1.0f : s.extentSpread;  // -1: no ramp on the first block.
+    const bool fresh = starting || s.extentSpread == 0.0f;
+
+    // Cap weights per degree: g_n = (P_{n-1}(x) - P_{n+1}(x)) / ((2n + 1)(1 - x)), x = cos of the cap's half-angle.
+    float taper[kMaxOrder + 1];
+    const float half = kExtentBlur * 0.5f * extent, x = std::cos(half);
+    if (half < 1e-3f) {
+        for (float& g : taper) g = 1.0f;
+    } else {
+        float legendre[kMaxOrder + 3];
+        legendre[0] = 1.0f;
+        legendre[1] = x;
+        for (std::uint32_t n = 1; n + 1 < kMaxOrder + 3; ++n)
+            legendre[n + 1] = ((2.0f * n + 1.0f) * x * legendre[n] - static_cast<float>(n) * legendre[n - 1]) / static_cast<float>(n + 1);
+        taper[0] = 1.0f;
+        for (std::uint32_t n = 1; n <= kMaxOrder; ++n) taper[n] = (legendre[n - 1] - legendre[n + 1]) / ((2.0f * n + 1.0f) * (1.0f - x));
+    }
+
+    // The width lies in the plane of the direction and the head's up axis; overhead, it falls back to left-right.
+    Vec3 tangent = cross(Vec3{0.0f, 1.0f, 0.0f}, direction);
+    tangent = length(tangent) > 1e-3f ? normalized(tangent) : Vec3{1.0f, 0.0f, 0.0f};
+    float encodeTarget[kExtentPoints][kMaxChannels];
+    float spreadEnergy = 0.0f;
+    for (std::uint32_t k = 0; k < kExtentPoints; ++k) {
+        // Ends included: at 180 degrees the points lie at -90, -30, 30 and 90 from the centre.
+        const float angle = (static_cast<float>(k) / static_cast<float>(kExtentPoints - 1) - 0.5f) * extent;
+        encodeDirection(headToAmbisonic(direction * std::cos(angle) + tangent * std::sin(angle)), order, encodeTarget[k]);
+        for (std::uint32_t c = 0; c < C; ++c) encodeTarget[k][c] *= taper[static_cast<std::uint32_t>(std::sqrt(static_cast<float>(c) + 0.5f))];
+        spreadEnergy += mixEnergy(e, encodeTarget[k]);
+    }
+    float centre[kMaxChannels];
+    encodeDirection(headToAmbisonic(direction), order, centre);
+    const float centreEnergy = mixEnergy(e, centre);
+    // Decorrelated points add in energy.
+    const float spreadTo = fraction <= 0.0f ? 0.0f
+                           : spreadEnergy > 1e-12f && centreEnergy > 0.0f ? std::sqrt(fraction * centreEnergy / spreadEnergy)
+                                                                          : std::sqrt(fraction / static_cast<float>(kExtentPoints));
+    const float from = spreadFrom < 0.0f ? spreadTo : spreadFrom;
+    s.extentSpread = spreadTo;
+
+    float* point = e.scratch.data() + 13ull * B + 512;  // [B], clear of the source's own blocks.
+    const float* now = s.extentHistory + kExtentHistory;
+    const float invB = 1.0f / static_cast<float>(B);
+    for (std::uint32_t k = 0; k < kExtentPoints; ++k) {
+        const Velvet& v = kVelvet[k];
+        std::memset(point, 0, B * sizeof(float));
+        for (std::uint32_t t = 0; t < kExtentTaps; ++t) vDSP_vsma(now - v.delay[t], 1, &v.gain[t], point, 1, point, 1, B);
+        if (fresh) std::memcpy(s.extentEncode[k], encodeTarget[k], C * sizeof(float));  // New to the mix: no pan sweep.
+        for (std::uint32_t c = 0; c < C; ++c) {
+            const float a = s.extentEncode[k][c] * from * productFrom, b = encodeTarget[k][c] * spreadTo * product, step = (b - a) * invB;
+            float* mix = e.shMix.data() + static_cast<std::size_t>(c) * B;
+#pragma clang loop vectorize(enable)
+            for (std::uint32_t t = 0; t < B; ++t) mix[t] += point[t] * (a + step * static_cast<float>(t + 1));
+            s.extentEncode[k][c] = encodeTarget[k][c];
+        }
+    }
+    std::memmove(s.extentHistory, s.extentHistory + B, kExtentHistory * sizeof(float));
+    e.opReal += static_cast<std::uint64_t>(kExtentPoints) * (kExtentTaps + 2ull * C) * B;
+    e.shActiveBlocks = mixHoldBlocks(e);
+}
+
 void renderSource(ms_engine& e, std::uint32_t index) {
     RenderSource& s = e.sources[index];
     SourcePublished& out = e.published[index];
@@ -884,6 +1053,23 @@ void renderSource(ms_engine& e, std::uint32_t index) {
     }
 
     const std::uint32_t busIndex = std::min<std::uint32_t>(p.bus ? (p.bus & 0xffffu) - 1 : 0, e.desc.max_buses - 1);
+    // Source extent. A point source, the default, skips all of it and renders exactly as it always has.
+    const bool canSpread = p.mode != MS_SPATIAL_PAN && e.C > 0;
+    if (!canSpread) {
+        s.extentCentre = 1.0f;
+        s.extentSpread = 0.0f;
+    }
+    const bool wide = canSpread && (p.extent_degrees > 0.0f || s.extentSpread > 0.0f);
+    float fraction = 0.0f;  // Of the energy that goes to the spread points.
+    if (wide) {
+        fraction = std::sin(0.5f * kPi / 180.0f * std::clamp(p.extent_degrees, 0.0f, 180.0f));
+        const float centreTo = std::sqrt(1.0f - fraction);
+        if (starting || s.extentSpread == 0.0f) std::memset(s.extentHistory, 0, kExtentHistory * sizeof(float));
+        std::memcpy(s.extentHistory + kExtentHistory, mono, B * sizeof(float));
+        applyRamp(mono, B, starting ? centreTo : s.extentCentre, centreTo);
+        s.extentCentre = centreTo;
+        e.opReal += B;
+    }
     if (p.mode == MS_SPATIAL_PAN) {
         RenderBus& bus = e.buses[busIndex];
         const float angle = (std::clamp(p.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * kPi;
@@ -936,6 +1122,7 @@ void renderSource(ms_engine& e, std::uint32_t index) {
             s.encodeWeight = bedTo > 0.0f ? 1.0f : 0.0f;
             e.shActiveBlocks = mixHoldBlocks(e);
         }
+        if (wide) renderExtent(e, s, p.extent_degrees, fraction, direction, e.busProductFrom[busIndex], e.busProduct[busIndex], starting);
     }
 
     // Finished content rings through the filters, then the source goes idle.
@@ -1128,6 +1315,40 @@ void decodeMix(ms_engine& e) {
     }
 }
 
+// A canceller change that crosses over in more than one block (either filter's fadeBlocks): it starts a fade, replaces a target that has
+// not played yet, or waits for the fade under way (replacing any filter already waiting). False leaves a one-block change to the caller.
+bool startCrosstalkSlow(ms_engine& e, const CrosstalkFilter* incoming) {
+    const auto blocks = [](const CrosstalkFilter* f) { return f ? f->fadeBlocks : 1u; };
+    const bool slow = blocks(incoming) > 1 || blocks(e.crosstalk) > 1 || (e.crosstalkFade && e.crosstalkFadeTotal > 1);
+    if (!slow) {
+        e.crosstalkFadeDone = 0;
+        e.crosstalkFadeTotal = 1;
+        return false;
+    }
+    const auto retire = [&e](const CrosstalkFilter* f) {
+        if (!f) return;
+        if (e.retiringCrosstalk) (void)e.retired.push({Retired::Kind::Crosstalk, const_cast<CrosstalkFilter*>(e.retiringCrosstalk), nullptr});
+        e.retiringCrosstalk = f;
+    };
+    e.crosstalkFed = true;
+    if (e.crosstalkFade && e.crosstalkFadeDone > 0) {  // Mid-fade: wait.
+        if (e.crosstalkPending) retire(e.pendingCrosstalk);
+        e.pendingCrosstalk = incoming;
+        e.crosstalkPending = true;
+        return true;
+    }
+    if (e.crosstalkFade) retire(e.crosstalk);  // The target never played: replace it, keep fading from what plays.
+    else {
+        retire(e.previousCrosstalk);
+        e.previousCrosstalk = e.crosstalk;
+    }
+    e.crosstalkFadeTotal = std::max(blocks(incoming), blocks(e.previousCrosstalk));
+    e.crosstalk = incoming;
+    e.crosstalkFade = true;
+    e.crosstalkFadeDone = 0;
+    return true;
+}
+
 // One speaker's feed: both channels' histories through that speaker's filters, or its own channel when there is no filter.
 void crosstalkSpeaker(ms_engine& e, const CrosstalkFilter* f, std::uint32_t speaker, const float* dry, float* out) {
     const std::uint32_t B = e.B;
@@ -1179,18 +1400,34 @@ void cancelCrosstalk(ms_engine& e, float* left, float* right) {
             const float* ramp = e.crossfadeRamp.data();
             float* n = now + static_cast<std::size_t>(speaker) * B;
             const float* o = then + static_cast<std::size_t>(speaker) * B;
-            for (std::uint32_t t = 0; t < B; ++t) n[t] = n[t] * ramp[t] + o[t] * (1.0f - ramp[t]);
+            if (e.crosstalkFadeTotal > 1) {  // sin^2 over all the fade's blocks.
+                const float span = static_cast<float>(e.crosstalkFadeTotal * B), base = static_cast<float>(e.crosstalkFadeDone * B);
+                for (std::uint32_t t = 0; t < B; ++t) {
+                    const float s = std::sin(0.5f * kPi * (base + static_cast<float>(t) + 0.5f) / span), g = s * s;
+                    n[t] = n[t] * g + o[t] * (1.0f - g);
+                }
+            } else
+                for (std::uint32_t t = 0; t < B; ++t) n[t] = n[t] * ramp[t] + o[t] * (1.0f - ramp[t]);
         }
     }
     std::memcpy(left, now, B * sizeof(float));
     std::memcpy(right, now + B, B * sizeof(float));
-    if (e.crosstalkFade) {
+    if (e.crosstalkFade && ++e.crosstalkFadeDone >= e.crosstalkFadeTotal) {
         e.crosstalkFade = false;
         if (e.previousCrosstalk) {
             if (e.retiringCrosstalk) (void)e.retired.push({Retired::Kind::Crosstalk, const_cast<CrosstalkFilter*>(e.retiringCrosstalk), nullptr});
             e.retiringCrosstalk = e.previousCrosstalk;
         }
         e.previousCrosstalk = nullptr;
+        if (e.crosstalkPending) {  // What arrived during the fade crosses over now.
+            e.crosstalkPending = false;
+            if (!startCrosstalkSlow(e, e.pendingCrosstalk)) {
+                e.previousCrosstalk = e.crosstalk;
+                e.crosstalk = e.pendingCrosstalk;
+                e.crosstalkFade = true;
+            }
+            e.pendingCrosstalk = nullptr;
+        }
     }
     if (e.retiringCrosstalk && e.retired.push({Retired::Kind::Crosstalk, const_cast<CrosstalkFilter*>(e.retiringCrosstalk), nullptr})) e.retiringCrosstalk = nullptr;
 }
@@ -1282,7 +1519,7 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
     e.right = normalized(cross(forward, l.up), {1, 0, 0});
     e.up = cross(e.right, forward);
     e.back = forward * -1.0f;
-    e.headFrom = conjugate(unpackQuat(e.headPacked.load(std::memory_order_acquire)));
+    e.headFrom = conjugate(headForBlock(e));
     if (e.speakers) {
         e.headFrom = Quat{};  // Speakers stand still in the room whichever way the head turns.
         std::memset(e.speakerMix.data(), 0, static_cast<std::size_t>(e.speakers) * B * sizeof(float));
@@ -1353,6 +1590,36 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
         }
         e.virtualBassRan = on;
     }
+    // Headphone correction, on a finished pair only.
+    if (F == 2) {
+        const uint32_t seq = e.outputEqSequence.load(std::memory_order_acquire);
+        if (seq != e.outputEqSeen && (seq & 1u) == 0) {
+            const mspatial::core::OutputEqDesign copy = e.outputEqPending;
+            if (e.outputEqSequence.load(std::memory_order_acquire) == seq) {
+                const bool fresh = !e.outputEq.on;
+                e.outputEq = copy;
+                e.outputEqSeen = seq;
+                for (uint32_t c = 0; c < 2; ++c)
+                    for (uint32_t i = 0; i < 16; ++i) {
+                        e.outputEqState[c][i].setCoefficients(copy.stages[i]);
+                        if (fresh) e.outputEqState[c][i].clear();
+                    }
+            }
+        }
+        if (e.outputEq.on) {
+            for (uint32_t c = 0; c < 2; ++c) {
+                for (uint32_t i = 0; i < e.outputEq.count; ++i) e.outputEqState[c][i].process(finals[c], B);
+                if (e.outputEq.gain != 1.0f) vDSP_vsmul(finals[c], 1, &e.outputEq.gain, finals[c], 1, B);
+            }
+            e.opReal += 10ull * B * e.outputEq.count;
+        }
+        for (uint32_t c = 0; c < 2; ++c) e.speakerCorrection.processFilters(c, finals[c], B, e.opReal);
+    }
+    // Output dynamics (linked compressor, loudness normalisation) and the BS.1770 meter, on every finished channel. Off, it only meters.
+    if (e.dynamics) {
+        ms_dynamics_process(e.dynamics.get(), finals, F, B);
+        e.opReal += 12ull * F * B;
+    }
     // 2.1: a third channel for the subwoofer, split from the finished pair.
     if (outCount == 3 && F == 2) {
         float* sub = finals[2] = e.subMix.data();
@@ -1369,6 +1636,8 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
         }
         F = 3;
     }
+    if (F <= 3)
+        for (std::uint32_t c = 0; c < F; ++c) e.speakerCorrection.processDelayGain(c, finals[c], B, e.opReal);
     if (e.desc.limiter) {
         float peak = 0.0f;
         for (std::uint32_t c = 0; c < F; ++c) {
@@ -1457,6 +1726,16 @@ std::uint64_t renderFrames(ms_engine& e, float* const* outs, std::uint32_t outCo
     for (std::uint32_t c = 0; c < outCount; ++c) fifo[c] = e.fifo.data() + static_cast<std::size_t>(c) * B;
     if (e.fifoChannels != outCount) e.fifoRead = e.fifoFill;  // Left by the other entry point, in another channel count.
     e.fifoChannels = outCount;
+    // Timing for the head latency: given by the output for this call, or now and one buffer of lead.
+    if (e.timingSet) {
+        e.callRender = e.timingRender;
+        e.callEar = static_cast<double>(static_cast<std::int64_t>(e.timingOutput - e.timingRender)) * e.ticksToSeconds + e.timingLatencyFrames / e.rate;
+        e.timingSet = false;
+    } else {
+        e.callRender = begin;
+        e.callEar = frames / e.rate + e.fallbackLatency.load(std::memory_order_relaxed);
+    }
+    e.callFirstFrame = e.frame - (e.fifoFill - e.fifoRead);  // Frames rendered earlier and still waiting play first.
     float* at[kMaxSpeakers];
     std::uint32_t done = 0;
     while (done < frames) {
@@ -1502,8 +1781,13 @@ extern "C" uint32_t ms_engine_output_channels(const ms_engine* engine) { return 
 extern "C" uint64_t ms_engine_render_interleaved(ms_engine* engine, float* stereo, uint32_t frames) {
     float left[1024], right[1024];
     uint64_t position = engine->frame;
+    const bool timed = engine->timingSet;
+    const std::uint64_t renderAt = engine->timingRender, outputAt = engine->timingOutput;
+    const std::uint32_t latency = engine->timingLatencyFrames;
     for (std::uint32_t done = 0; done < frames;) {
         const std::uint32_t chunk = std::min<std::uint32_t>(frames - done, 1024);
+        if (timed && done > 0)  // Later chunks of one timed call: the same render time, their own frames' output time.
+            ms_engine_set_render_timing(engine, renderAt, outputAt + static_cast<std::uint64_t>(done / engine->rate / engine->ticksToSeconds), latency);
         position = ms_engine_render(engine, left, right, chunk);
         const DSPSplitComplex split{left, right};
         vDSP_ztoc(&split, 1, reinterpret_cast<DSPComplex*>(stereo + 2ull * done), 2, chunk);

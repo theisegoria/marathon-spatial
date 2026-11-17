@@ -124,14 +124,41 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
         try? live.commit()
     }
 
+    func setOutputTrim(_ gain: Double) {
+        lock.withLock { try? live?.setOutputTrim(gain) }
+    }
+
+    /// On its own engine, like an export: no device, and what is playing is not touched.
+    func measureLoudness(_ configuration: EngineConfiguration, _ request: RenderRequest) async throws -> Double? {
+        try await Task.detached(priority: .utility) { try OfflineRender.measureLoudness(configuration, request) }.value
+    }
+
     func measuredRoom() async -> MeasuredRoom? {
         lock.withLock { live?.measuredRoom() }
     }
 
+    /// Untimed: stamped with the time of the call and never predicted from (the recentred pose when tracking stops).
     func setHeadOrientation(_ q: SIMD4<Float>) {
         guard lock.try() else { return }
         defer { lock.unlock() }
         if let live { ms_head_set_orientation(live.engine, ms_quat(x: q.x, y: q.y, z: q.z, w: q.w)) }
+    }
+
+    /// Timed with the sensor's host time, so the engine predicts the pose forward and counts motion-to-sound latency.
+    func setHeadOrientation(_ q: SIMD4<Float>, sensorHostTime: UInt64) {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        live?.setHeadOrientation(q, sensorHostTime: sensorHostTime)
+    }
+
+    func headLatency() -> HeadLatencyReadout? {
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        return live?.headLatency()
+    }
+
+    func resetHeadLatency() {
+        lock.withLock { live?.resetHeadLatency() }
     }
 
     /// Waits for a configure rather than skipping: a head is sent only when it moves, so a skipped one would stay lost.

@@ -418,3 +418,44 @@ private final class RecordingEngine: SpatialEngine, @unchecked Sendable {
         #expect(rms(r) < 0.15)                    // 1.9 kHz, above the 3 kHz stream's band, is mostly gone
     }
 }
+
+@Suite struct OutputProcessingTests {
+    @Test func outputSettingsAndSourceWidthRoundTrip() throws {
+        var p = SpatialProject.starter()
+        p.render.processing.dynamics = .smallSpeakers
+        p.render.processing.loudnessTargetLUFS = -16
+        p.render.processing.quietListening = true
+        p.render.processing.virtualizer = true
+        p.render.processing.virtualizerAngleDegrees = 22
+        p.render.processing.virtualizerRoom = 0.6
+        p.sources[0].width = 75
+        let back = try ProjectPackage.decode(ProjectPackage.encode(p))
+        #expect(back == p)
+        #expect(back.render.processing.virtualizerAngleDegrees == 22 && back.sources[0].width == 75)
+    }
+
+    @Test func oldDocumentsOpenAndNothingIsWrittenUntilChanged() throws {
+        var p = SpatialProject.starter()
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+        let render = try #require(json["render"] as? [String: Any])
+        let source = try #require((json["sources"] as? [[String: Any]])?.first)
+        // Untouched, a document carries neither field: it is byte-for-byte what an older Studio wrote.
+        #expect(render["outputProcessing"] == nil && source["widthDegrees"] == nil)
+        let old = try JSONDecoder().decode(SpatialProject.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.render.outputProcessing == nil && old.render.processing == OutputProcessing() && old.render.processing.isNeutral)
+        #expect(old.sources[0].widthDegrees == nil && old.sources[0].width == 0)
+        // Reading the defaults writes nothing.
+        _ = p.render.processing.dynamics
+        #expect(p.render.outputProcessing == nil)
+        // A partial block from a later or earlier Studio takes the defaults for what it lacks.
+        let partial = try JSONDecoder().decode(OutputProcessing.self, from: Data(#"{"quietListening":true,"dynamics":"futurePreset"}"#.utf8))
+        #expect(partial.quietListening && partial.dynamics == .off && partial.virtualizerAngleDegrees == 30)
+        p.sources[0].width = 400
+        #expect(p.sources[0].width == 180)
+    }
+
+    @Test func stereoClipsCanBeBeds() {
+        #expect(AmbisonicBed.canPlay(channels: 2) && AmbisonicBed.canPlay(channels: 4) && AmbisonicBed.canPlay(channels: 16))
+        #expect(!AmbisonicBed.canPlay(channels: 1) && !AmbisonicBed.canPlay(channels: 3))
+    }
+}

@@ -18,6 +18,12 @@ public protocol SpatialEngine: AnyObject, Sendable {
     func update(_ frame: EngineFrame)
     /// Head orientation relative to the listener pose, as x, y, z, w.
     func setHeadOrientation(_ quaternion: SIMD4<Float>)
+    /// As `setHeadOrientation`, stamped with the host time (mach_absolute_time ticks) its sensor measured it, so the engine can
+    /// predict from it and measure motion-to-sound latency. 0 is an untimed pose.
+    func setHeadOrientation(_ quaternion: SIMD4<Float>, sensorHostTime: UInt64)
+    /// Head-tracking motion-to-sound latency since the last reset, or nil when the engine does not measure it.
+    func headLatency() -> HeadLatencyReadout?
+    func resetHeadLatency()
     func strike(_ strike: Strike)
     /// A sustained rub across a body, updated as the pointer moves. Live only.
     func scrape(body: UUID, u: Double, v: Double, speedMetresPerSecond: Double, normalForceN: Double)
@@ -42,8 +48,17 @@ public struct TrackedHeadPosition: Hashable, Sendable {
 }
 
 public extension SpatialEngine {
+    func setHeadOrientation(_ quaternion: SIMD4<Float>, sensorHostTime: UInt64) { setHeadOrientation(quaternion) }
+    func headLatency() -> HeadLatencyReadout? { nil }
+    func resetHeadLatency() {}
     /// Steers 3D speakers to where the listener sits, or back to the centre with nil. Engines without a canceller ignore it.
     func setTrackedHead(_ head: TrackedHeadPosition?) {}
+    /// A gain on the whole output, 0 to 1, on top of the master volume, for click-free switching. The engine ramps it over one
+    /// block. Engines without live output ignore it.
+    func setOutputTrim(_ gain: Double) {}
+    /// The integrated loudness of a configuration over a request, LUFS, rendered offline on its own engine. Nil when the engine
+    /// has no meter.
+    func measureLoudness(_ configuration: EngineConfiguration, _ request: RenderRequest) async throws -> Double? { nil }
 }
 
 public struct EngineStatus: Sendable, Equatable {
@@ -139,6 +154,8 @@ public struct EngineConfiguration: Sendable {
     public var beds: [EngineBedSetup]
     public var render: RenderSettings
     public var sampleRate: Double
+    /// Window state, not the document: headphone head tracking is on, so a matched room floor takes the drier, tracked DRR.
+    public var headTracked = false
 }
 
 public struct EngineSourcePose: Sendable, Equatable {
@@ -165,7 +182,24 @@ public struct MeterFrame: Sendable, Equatable {
     public var sources: [UUID: Float] = [:]
     /// Output samples over full scale since playback began.
     public var overs: Int = 0
+    /// The output's loudness and what the dynamics are doing. Nil when the engine has no meter.
+    public var loudness: LoudnessReading?
     public init() {}
+}
+
+/// ITU-R BS.1770 loudness of the output, LUFS, and the dynamics' gains, dB. Loudness is -infinity until there is anything to read.
+public struct LoudnessReading: Sendable, Equatable {
+    public var momentaryLUFS: Double
+    public var shortTermLUFS: Double
+    public var integratedLUFS: Double
+    /// The compressor's gain reduction, 0 or negative, without makeup.
+    public var gainReductionDB: Double
+    /// The normalisation gain.
+    public var normalisationDB: Double
+    public init(momentaryLUFS: Double, shortTermLUFS: Double, integratedLUFS: Double, gainReductionDB: Double, normalisationDB: Double) {
+        self.momentaryLUFS = momentaryLUFS; self.shortTermLUFS = shortTermLUFS; self.integratedLUFS = integratedLUFS
+        self.gainReductionDB = gainReductionDB; self.normalisationDB = normalisationDB
+    }
 }
 
 public struct RenderRequest: Sendable {

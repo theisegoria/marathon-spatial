@@ -68,7 +68,7 @@ OSStatus deviceListener(AudioObjectID, UInt32 count, const AudioObjectPropertyAd
 
 constexpr AudioObjectPropertySelector kWatched[] = {kAudioDeviceProcessorOverload, kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate};
 
-OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, const AudioTimeStamp*, AudioBufferList* output, const AudioTimeStamp*, void* user) {
+OSStatus ioProc(AudioObjectID, const AudioTimeStamp* now, const AudioBufferList*, const AudioTimeStamp*, AudioBufferList* output, const AudioTimeStamp* outputTime, void* user) {
     auto* o = static_cast<ms_output*>(user);
     if (!o->joined.load(std::memory_order_relaxed) && !o->wantLeave.load(std::memory_order_relaxed) && o->workgroup) {
         const mspatial::core::WorkgroupJoin::Result result = o->join.step([o] { return os_workgroup_join(o->workgroup, &o->token); });
@@ -95,6 +95,13 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, co
     }
     float* left = o->left.data();
     float* right = o->right.data();
+    // Head latency: the cycle's start (inNow), when its first frame passes to the hardware (inOutputTime), and the device, stream and
+    // safety offset latency after that (AudioDeviceIOBlock; kAudioDevicePropertyLatency, kAudioStreamPropertyLatency,
+    // kAudioDevicePropertySafetyOffset).
+    if (now && (now->mFlags & kAudioTimeStampHostTimeValid))
+        ms_engine_set_render_timing(o->engine, now->mHostTime,
+                                    outputTime && (outputTime->mFlags & kAudioTimeStampHostTimeValid) ? outputTime->mHostTime : 0,
+                                    o->latency.load(std::memory_order_relaxed));
     if (o->apple) {  // The bed through Apple's spatial mixer, then on as stereo.
         ms_engine_render_speakers(o->engine, o->appleChannels.data(), frames);
         if (ms_apple_spatial_process(o->apple, o->appleChannels.data(), frames, left, right) != MS_OK) {

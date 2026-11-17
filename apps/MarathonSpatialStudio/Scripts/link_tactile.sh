@@ -1,5 +1,5 @@
 #!/bin/sh
-# Links the DualSense adaptor (Tactile) into Studio when this library sits inside the Marathon repository. It writes .tactile/, a
+# Links the DualSense adaptor (Tactile) into Studio when a vendored copy of Tactile sits beside this library. It writes .tactile/, a
 # small package whose targets are symlinks to the vendored library sources (the vendored tree has no command-line tool sources,
 # so its own manifest does not load). Package.swift uses .tactile/ when it exists. Safe to run again; does nothing elsewhere.
 set -eu

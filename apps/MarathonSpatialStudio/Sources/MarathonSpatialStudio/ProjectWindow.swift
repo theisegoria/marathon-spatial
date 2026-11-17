@@ -4,9 +4,14 @@ import UniformTypeIdentifiers
 
 struct ProjectWindow: View {
     @Binding var document: ProjectDocument
+    /// A project that has never been saved: the first one opens the Listening Setup Assistant by itself.
+    var isNewDocument = false
     @State private var session = ProjectSession()
+    @AppStorage("listeningSetupShown") private var listeningSetupShown = false
+    @State private var openHRTFFitAfterSetup = false
     @State private var showInspector = true
     @AppStorage("reflectionPathLimit") private var pathLimit = 64
+    @AppStorage("compareHintDismissed") private var compareHintDismissed = false
 
     private var project: Binding<SpatialProject> { $document.project }
 
@@ -24,9 +29,24 @@ struct ProjectWindow: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // GlassEffectContainer takes all the height it is offered: left alone, it squeezes the room plan to nothing.
-                TransportBar(project: project, session: session)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
+                VStack(spacing: 8) {
+                    if !compareHintDismissed, session.canCompare, !isSceneEmpty {
+                        CompareHint { withAnimation(.smooth) { compareHintDismissed = true } }
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    SignalChainStrip(project: document.project, session: session)
+                    TransportBar(project: project, session: session)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+            }
+            .overlay {
+                if session.workspace == .room, isSceneEmpty {
+                    EmptySceneCard(addSource: {
+                        session.selection = .source(document.project.addSource())
+                    }, importAudio: { session.isImporting = true })
+                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+                }
             }
             .overlay(alignment: .top) {
                 if let limitation = session.engine.status.limitation {
@@ -39,8 +59,16 @@ struct ProjectWindow: View {
                 .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
         .toolbar { toolbar }
+        .onChange(of: session.revealInspector) { _, anchor in
+            if anchor != nil { showInspector = true }
+        }
         .focusedSceneValue(\.projectSession, session)
         .task { await session.start() }
+        .task {
+            guard isNewDocument, !listeningSetupShown else { return }
+            listeningSetupShown = true
+            session.isSettingUpListening = true
+        }
         .onChange(of: document.project, initial: true) { _, new in
             session.projectChanged(new, pathLimit: pathLimit)
         }
@@ -60,6 +88,18 @@ struct ProjectWindow: View {
         }
         .sheet(isPresented: $session.isExporting) { ExportSheet(project: document.project, session: session) }
         .sheet(isPresented: $session.isEditingMaterials) { MaterialEditor(project: project) }
+        .sheet(isPresented: $session.isSettingUpListening, onDismiss: {
+            // Open Find My HRTF only once the assistant's sheet has gone: one sheet at a time.
+            if openHRTFFitAfterSetup {
+                openHRTFFitAfterSetup = false
+                session.isFittingHRTF = true
+            }
+        }) {
+            ListeningSetupSheet(project: project) { findHRTF in
+                listeningSetupShown = true
+                openHRTFFitAfterSetup = findHRTF
+            }
+        }
         .sheet(isPresented: $session.isFittingHRTF) { HRTFFitSheet(project: project, sets: session.hrtfSets) }
         .alert("Marathon Spatial Studio", isPresented: Binding(get: { session.alert != nil }, set: { if !$0 { session.alert = nil } })) {
             Button("OK", role: .cancel) {}
@@ -76,7 +116,12 @@ struct ProjectWindow: View {
             .pickerStyle(.segmented)
             .fixedSize()
         }
+        ToolbarItem(placement: .navigation) {
+            ABCompareControl(session: session)
+        }
         ToolbarItemGroup(placement: .primaryAction) {
+            Button("Set Up Listening", systemImage: "ear.badge.waveform") { session.isSettingUpListening = true }
+                .help("Tell the studio what you're listening on: headphones, speakers, 3D speakers or AirPods")
             Button("Import Audio", systemImage: "square.and.arrow.down") { session.isImporting = true }
                 .help("Bring in your own audio")
             Button("Export", systemImage: "square.and.arrow.up") { session.isExporting = true }
@@ -84,6 +129,12 @@ struct ProjectWindow: View {
             Button("Inspector", systemImage: "sidebar.trailing") { showInspector.toggle() }
                 .help("Show or hide the inspector")
         }
+    }
+
+    /// Nothing in the scene can make a sound.
+    private var isSceneEmpty: Bool {
+        let p = document.project
+        return p.sources.isEmpty && p.bodies.isEmpty && p.beds.isEmpty
     }
 
     private func deleteSelection() {
@@ -148,8 +199,14 @@ struct SceneSidebar: View {
                 }
             }
             Section("Beds") {
+                if project.beds.isEmpty {
+                    Text("Music or ambience that surrounds you. Right-click a stereo or ambisonic clip under Audio to use it as a bed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(project.beds) { bed in
-                    Label(bed.name, systemImage: "globe").tag(SceneSelection.bed(bed.id))
+                    Label(bed.name, systemImage: project.clip(bed.clip).map { AmbisonicBed.isStereo(channels: $0.channels) } ?? false ? "hifispeaker.2" : "globe")
+                        .tag(SceneSelection.bed(bed.id))
                 }
             }
             Section("Audio") {
@@ -159,13 +216,20 @@ struct SceneSidebar: View {
                             if AmbisonicBed.order(channels: clip.channels) != nil {
                                 Button("Use as Ambisonic Bed") { addBed(clip) }
                             }
+                            if AmbisonicBed.isStereo(channels: clip.channels) {
+                                Button("Use as Stereo Bed") { addBed(clip) }
+                            }
                             Button("Remove from Project", role: .destructive) { remove(clip) }
                         }
                 }
                 if project.clips.isEmpty {
-                    Text("Drop audio files here, or use Import Audio.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Drop audio files here to hear your own sounds in the room.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Import Audio…", systemImage: "square.and.arrow.down") { session.isImporting = true }
+                            .buttonStyle(.borderless)
+                    }
                 }
             }
         }
@@ -194,10 +258,7 @@ struct SceneSidebar: View {
     }
 
     private func addBody() {
-        let b = SoundingBody(name: "Body \(project.bodies.count + 1)", material: project.physicalMaterials.first?.id ?? "steel",
-                             position: Vec3(plan: project.room.centroid, y: 1), size: Vec3(0.6, 0.4, 0.003))
-        project.bodies.append(b)
-        session.selection = .body(b.id)
+        session.selection = .body(project.addBody())
     }
 }
 

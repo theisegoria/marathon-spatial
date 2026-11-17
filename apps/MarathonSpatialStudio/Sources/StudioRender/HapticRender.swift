@@ -63,6 +63,16 @@ public enum HapticRender {
         return out
     }
 
+    /// An Equalizer APO / AutoEq parametric file through the library's parser; nil when it holds no filter.
+    public static func parseEQ(_ text: String) -> ms_output_eq? {
+        var eq = ms_output_eq()
+        let status = text.withCString { ms_output_eq_parse($0, &eq) }
+        return status == MS_OK || status == MS_ERR_LIMIT_REACHED ? eq : nil
+    }
+
+    /// How many filters a correction file holds, for display; 0 when it cannot be read.
+    public static func eqFilterCount(_ text: String) -> Int { parseEQ(text).map { Int($0.count) } ?? 0 }
+
     /// Renders a request offline and returns its interleaved stereo, for converting as often as the settings change.
     public static func renderStereo(_ c: EngineConfiguration, _ r: RenderRequest) throws -> [Float] {
         var stereo: [Float] = []

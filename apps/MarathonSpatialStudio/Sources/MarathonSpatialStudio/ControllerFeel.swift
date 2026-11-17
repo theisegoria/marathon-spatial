@@ -12,7 +12,8 @@ final class ControllerFeel {
     var controllerName: String? { controller?.vendorName }
     private var controller: GCController? { GCController.controllers().first { $0.haptics != nil } }
 
-    func play(_ take: HapticTake) throws {
+    /// `hits` are the take's hits after the project's edits; both grips tap on each.
+    func play(_ take: HapticTake, hits: [HapticHit]? = nil) throws {
         stop()
         guard let haptics = controller?.haptics else { throw FeelError.noController }
         let localities = haptics.supportedLocalities
@@ -23,7 +24,7 @@ final class ControllerFeel {
             guard let engine = haptics.createEngine(withLocality: locality) else { continue }
             try engine.start()
             let hand = HapticTake(sampleRate: take.sampleRate, sound: [], left: samples, right: samples, onsets: 0)
-            try engine.playPattern(from: HapticPattern.ahapData(hand))
+            try engine.playPattern(from: HapticPattern.ahapData(hand, transients: hits))
             engines.append(engine)
         }
         if engines.isEmpty { throw FeelError.noController }
@@ -40,7 +41,7 @@ final class ControllerFeel {
     }
 }
 
-#if MARATHON_TACTILE
+#if STUDIO_TACTILE
 import Tactile
 
 /// Streams a haptic take's own vibration to a DualSense's voice coils through the DualSense adaptor (Tactile), at 3 kHz over

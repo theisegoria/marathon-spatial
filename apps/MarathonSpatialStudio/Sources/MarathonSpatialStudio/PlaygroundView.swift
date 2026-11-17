@@ -53,8 +53,15 @@ struct PlaygroundView: View {
             .padding(10)
 
             if project.bodies.isEmpty {
-                ContentUnavailableView("No Bodies", systemImage: "hammer", description: Text("Add a body. Click to strike it, drag to scrape it, or press keys 1 to 9."))
-                    .frame(maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("No Bodies Yet", systemImage: "hammer")
+                } description: {
+                    Text("A body is a plate, bar or panel of a real material. Click it to strike it, drag to scrape it, or press keys 1 to 9.")
+                } actions: {
+                    Button("Add a Body", systemImage: "plus") { session.selection = .body(project.addBody()) }
+                        .buttonStyle(.glassProminent)
+                }
+                .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {

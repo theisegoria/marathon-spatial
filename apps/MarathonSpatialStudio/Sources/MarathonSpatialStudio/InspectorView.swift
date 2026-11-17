@@ -8,9 +8,20 @@ struct InspectorView: View {
     var session: ProjectSession
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onChange(of: session.revealInspector, initial: true) { _, anchor in
+                    guard let anchor else { return }
+                    withAnimation(.smooth) { proxy.scrollTo(anchor, anchor: .top) }
+                    session.revealInspector = nil
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             switch session.selection {
-            case .listener?: ListenerInspector(listener: $project.listener, session: session)
+            case .listener?: ListenerInspector(listener: $project.listener, render: $project.render, session: session)
             case .bed(let id)?:
                 if let i = project.beds.firstIndex(where: { $0.id == id }) {
                     BedInspector(bed: $project.beds[i], clip: project.clip(project.beds[i].clip))
@@ -42,6 +53,9 @@ struct InspectorView: View {
                 RoomInspector(project: $project, session: session)
             }
             RenderInspector(project: $project, session: session)
+                .id(InspectorAnchor.render)
+            OutputInspector(project: $project, session: session)
+                .id(InspectorAnchor.output)
         }
         .formStyle(.grouped)
     }
@@ -144,29 +158,37 @@ private struct BedInspector: View {
     var clip: ClipReference?
 
     var body: some View {
-        Section("Ambisonic bed") {
+        let stereo = clip.map { AmbisonicBed.isStereo(channels: $0.channels) } ?? false
+        Section(stereo ? "Stereo bed" : "Ambisonic bed") {
             TextField("Name", text: $bed.name)
             if let clip, let order = AmbisonicBed.order(channels: clip.channels) {
                 LabeledContent("Order") { Text("\(order) (\(clip.channels) channels, ACN/SN3D)") }
+            }
+            if stereo {
+                Text("Plays as plain stereo, fixed to the head, like a game's music. On headphones the stereo virtualizer (Output) can place it on two speakers in front of you.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             LabeledContent("Gain") {
                 Slider(value: $bed.gainDB, in: -60...12, step: 0.5) { Text("Gain") }
                     .labelsHidden()
                 Text("\(bed.gainDB, format: .number.precision(.fractionLength(1))) dB").monospacedDigit().frame(width: 62, alignment: .trailing)
             }
-            LabeledContent("Rotation") {
-                Slider(value: $bed.yawDegrees, in: -180...180, step: 1) { Text("Rotation") }
-                    .labelsHidden()
-                Text("\(Int(bed.yawDegrees))°").monospacedDigit().frame(width: 44, alignment: .trailing)
+            if !stereo {
+                LabeledContent("Rotation") {
+                    Slider(value: $bed.yawDegrees, in: -180...180, step: 1) { Text("Rotation") }
+                        .labelsHidden()
+                    Text("\(Int(bed.yawDegrees))°").monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
             }
             Toggle("Loop", isOn: $bed.loops)
-            Toggle("Locked to the head", isOn: $bed.headLocked)
+            if !stereo { Toggle("Locked to the head", isOn: $bed.headLocked) }
         }
     }
 }
 
 private struct ListenerInspector: View {
     @Binding var listener: Listener
+    @Binding var render: RenderSettings
     var session: ProjectSession
 
     var body: some View {
@@ -179,6 +201,7 @@ private struct ListenerInspector: View {
             if !session.headTracker.isAvailable {
                 Text("No headphones with motion sensors are reported.").font(.caption).foregroundStyle(.secondary)
             }
+            HeadTrackingLatencyRows(render: $render, session: session)
         }
         Section("Listener") {
             Vec3Fields(value: $listener.position)
@@ -229,6 +252,17 @@ private struct SourceInspector: View {
         }
         Section("Position") {
             Vec3Fields(value: $source.position)
+            LabeledContent("Width") {
+                HStack {
+                    Slider(value: Binding(get: { source.width }, set: { source.width = $0 < 0.5 ? 0 : $0 }), in: 0...180, step: 1) { Text("Width") }
+                        .labelsHidden()
+                    Text(source.width < 0.5 ? "Point" : "\(Int(source.width))°").monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
+            }
+            .help("How much of the view the source fills from where you listen: an engine, a waterfall, a crowd. Wider is no louder, only less pinpoint.")
+            if project.render.output == .stereo && source.width >= 0.5 {
+                Text("Plain stereo has no width to spread into; it applies on headphones and 3D speakers.").font(.caption).foregroundStyle(.secondary)
+            }
         }
         MotionSection(motion: $source.motion, home: source.position)
         Section("Directivity") {
@@ -380,6 +414,7 @@ private struct RenderInspector: View {
                     Button(preset.name) {
                         var next = preset.settings
                         next.hrtfSet = project.render.hrtfSet
+                        next.hrtfFit = project.render.hrtfFit
                         project.render = next
                     }
                 }
@@ -387,7 +422,11 @@ private struct RenderInspector: View {
                 Button("Save These Settings as Preset") { save() }
             }
             OutputChooser(selection: $project.render.output)
-            Picker("HRTF set", selection: $project.render.hrtfSet) {
+            // A set picked by hand drops the record of a test that chose another.
+            Picker("HRTF set", selection: Binding(get: { project.render.hrtfSet }, set: { id in
+                project.render.hrtfSet = id
+                if project.render.hrtfFit?.winner != id { project.render.hrtfFit = nil }
+            })) {
                 Text("Library default").tag(String?.none)
                 ForEach(session.hrtfSets) { set in
                     Text(set.name).tag(Optional(set.id))
@@ -443,10 +482,13 @@ private struct RenderInspector: View {
             }
             if let id = project.render.hrtfSet, let set = session.hrtfSets.first(where: { $0.id == id }) {
                 Text("\(set.detail). Licence: \(set.licence).").font(.caption).foregroundStyle(.secondary)
+                if let fit = project.render.hrtfFit, fit.winner == id {
+                    Text(fit.summary).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Button("Find My HRTF…", systemImage: "ear") { session.isFittingHRTF = true }
                 .disabled(!project.render.output.isBinaural || session.hrtfSets.count < 2)
-                .help("A two-minute listening test: which head lets you tell front from behind best")
+                .help("A two-minute listening tournament: which head lets you tell front from behind and up from down best")
             LabeledContent("Head width") {
                 HStack {
                     Slider(value: Binding(get: { project.render.headWidthMetres ?? 0.152 },
@@ -457,10 +499,16 @@ private struct RenderInspector: View {
             }
             .disabled(!project.render.output.isBinaural)
             .help("Ear to ear, just above the ears. A wider head hears sounds to the side arrive further apart at the two ears.")
+            if project.render.output == .binaural {
+                HeadphoneEQRow(eq: $project.render.headphoneEQ)
+            }
             if project.render.output == .binaural || project.render.output == .appleSpatial {
                 Toggle("Room floor", isOn: Binding(get: { project.render.roomFloorDB != nil }, set: { project.render.roomFloorDB = $0 ? -20 : nil }))
                     .help("A quiet living-room tail under everything, which brings dry sounds out of your head")
-                if let db = project.render.roomFloorDB {
+                if project.render.output == .binaural, project.render.roomFloorDB != nil {
+                    YourRoomRow(render: $project.render, headTracked: session.headTracking)
+                }
+                if let db = project.render.roomFloorDB, project.render.matchedRoom == nil {
                     LabeledContent("Room floor level") {
                         HStack {
                             Slider(value: Binding(get: { db }, set: { project.render.roomFloorDB = $0 }), in: -36...(-6), step: 1)
@@ -678,5 +726,48 @@ private struct OutputChooser: View {
             Text(explanation(selection)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The listener's headphone correction: import an Equalizer APO / AutoEq file, see what it holds, turn it on or off.
+private struct HeadphoneEQRow: View {
+    @Binding var eq: HeadphoneEQ?
+    @State private var importing = false
+    @State private var note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent("Headphone EQ") {
+                HStack(spacing: 8) {
+                    if let current = eq {
+                        Toggle(current.name, isOn: Binding(get: { current.enabled }, set: { eq?.enabled = $0 }))
+                            .toggleStyle(.switch)
+                            .lineLimit(1)
+                        Button("Remove", systemImage: "xmark.circle.fill") { eq = nil }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Remove this correction")
+                    } else {
+                        Button("Import…") { importing = true }
+                    }
+                }
+            }
+            Text(note ?? (eq == nil
+                ? "Correct your headphones' own tone so the 3D cues land where they should. Use a ParametricEQ.txt for your model (Equalizer APO or AutoEq)."
+                : "\(eq.map { HapticRenderBridge.filterCount($0.text) } ?? 0) filters applied to headphone output."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
+            guard case .success(let url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let text = try? String(contentsOf: url, encoding: .utf8), HapticRenderBridge.filterCount(text) > 0 else {
+                note = "That file holds no parametric filters."
+                return
+            }
+            note = nil
+            eq = HeadphoneEQ(name: url.deletingPathExtension().lastPathComponent, text: text)
+        }
     }
 }

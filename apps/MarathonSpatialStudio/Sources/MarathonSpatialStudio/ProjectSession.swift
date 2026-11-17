@@ -87,6 +87,7 @@ final class ProjectSession {
     var isExporting = false
     var isEditingMaterials = false
     var isFittingHRTF = false
+    var isSettingUpListening = false
     var alert: String?
 
     var hrtfSets: [HRTFSetInfo] = []
@@ -106,8 +107,16 @@ final class ProjectSession {
         didSet {
             guard headTracking != oldValue else { return }
             if headTracking { headTracker.start(engine: engine) } else { headTracker.stop(engine: engine) }
+            headLatency = nil
+            if headTracking { engine.resetHeadLatency() }
+            // A matched room floor is drier with the head tracked.
+            if let project, project.render.matchedRoom != nil { reconfigureNow() }
         }
     }
+    /// Motion-to-sound latency while headphone head tracking is on and playing; nil otherwise.
+    private(set) var headLatency: HeadLatencyReadout?
+    /// Head tracking as the engine was last configured with it.
+    private var configuredHeadTracked = false
     let headTracker = HeadTracker()
     /// Headphone head tracking belongs to the binaural output alone.
     var outputIsHeadphones: Bool { (project?.render.output ?? .binaural) == .binaural }
@@ -121,6 +130,30 @@ final class ProjectSession {
         cameraRunning = want
         if want { cameraTracker.start(engine: engine) } else { cameraTracker.stop(engine: engine) }
     }
+
+    // MARK: A/B compare state
+
+    /// The A/B switch: which side is heard, and the fade between them.
+    private(set) var crossfade = ABCrossfade()
+    /// The side being heard now (it changes at the silent middle of a switch).
+    var listening: ListeningSide { crossfade.live }
+    /// The side asked for last.
+    var listeningTarget: ListeningSide { crossfade.target }
+    /// The gain added to the reference so it is as loud as the processed side, dB.
+    private(set) var referenceGainDB = 0.0
+    /// The loudness of each side as last measured, LUFS, or nil before a measurement.
+    private(set) var measuredLoudness: (processed: Double, reference: Double)?
+    private(set) var isMatchingLevels = false
+    /// Which inspector section the chain strip asked to show. The inspector scrolls there and clears it.
+    var revealInspector: InspectorAnchor?
+    private var fadeTask: Task<Void, Never>?
+    private var matchTask: Task<Void, Never>?
+    /// The document the level match was measured for, minus nothing: any change measures again.
+    private var matchedProject: SpatialProject?
+    /// Set once A/B has been used in this window, so level matching keeps up with edits from then on.
+    private var compareArmed = false
+
+    var canCompare: Bool { (project?.render.supportsReference ?? false) && engine.status.canPlay }
 
     var strikeImpulseNs = 0.05
     var strikeContactSeconds = 0.001
@@ -156,8 +189,16 @@ final class ProjectSession {
         syncCamera(project.render)
         // Headphone head tracking turns the binaural image with the head; speakers stand still, so it stops for them.
         if project.render.output != .binaural, headTracking { headTracking = false }
+        // AirPods output has no reference side: fall back to what the document asks for.
+        if !project.render.supportsReference, crossfade.target == .reference || crossfade.live == .reference {
+            fadeTask?.cancel()
+            crossfade.set(.processed)
+            engine.setOutputTrim(1)
+            configuredProject = nil
+        }
         refreshReflections(project)
         if isPlaying { engine.update(ProjectCompiler.frame(project: project, time: playhead)) }
+        if compareArmed, project != matchedProject { scheduleLevelMatch() }
         guard needsReconfigure(project) else { return }
         // The limiter is fixed when an engine is created, so changing it rebuilds the engine and closes its output.
         if isPlaying, let c = configuredProject, c.render.limiter != project.render.limiter { stop() }
@@ -170,6 +211,7 @@ final class ProjectSession {
         return p.room != c.room || p.materials != c.materials || p.physicalMaterials != c.physicalMaterials || p.bodies != c.bodies
             || p.render != c.render || p.clips != c.clips || p.beds != c.beds
             || p.audibleSources.map(\.setupKey) != c.audibleSources.map(\.setupKey)
+            || (p.render.matchedRoom != nil && headTracking != configuredHeadTracked)
     }
 
     private func scheduleConfigure(_ project: SpatialProject) {
@@ -177,20 +219,137 @@ final class ProjectSession {
         let engine = engine
         configureTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            self?.isConfiguring = true
-            defer { self?.isConfiguring = false }
+            guard !Task.isCancelled, let self else { return }
+            self.isConfiguring = true
+            defer { self.isConfiguring = false }
             do {
-                let configuration = try await ProjectCompiler.configuration(project: project, store: .shared, sampleRate: engine.preferredSampleRate)
+                var configuration = try await ProjectCompiler.configuration(project: self.heard(project), store: .shared,
+                                                                            sampleRate: engine.preferredSampleRate)
+                configuration.headTracked = self.headTracking
                 guard !Task.isCancelled else { return }
                 try await engine.configure(configuration)
-                self?.configuredProject = project
-                self?.configurationGeneration += 1
-                self?.configurationError = nil
+                self.configuredProject = project
+                self.configuredHeadTracked = configuration.headTracked
+                self.configurationGeneration += 1
+                self.configurationError = nil
             } catch is CancellationError {
             } catch {
-                self?.configurationError = error.localizedDescription
+                self.configurationError = error.localizedDescription
             }
+        }
+    }
+
+    // MARK: A/B compare
+
+    /// The document as the engine should play it for a side: the reference swaps in plain stereo with every output stage off.
+    func heard(_ project: SpatialProject, side: ListeningSide? = nil) -> SpatialProject {
+        guard (side ?? crossfade.live) == .reference, project.render.supportsReference else { return project }
+        var p = project
+        p.render = project.render.referenceStereo(matchGainDB: referenceGainDB)
+        return p
+    }
+
+    /// ⌘B: Processed and Reference, with a fade while playing and an instant swap while stopped.
+    func toggleCompare() {
+        guard canCompare else { return }
+        compareArmed = true
+        if matchedProject != project { scheduleLevelMatch(after: .zero) }
+        guard isPlaying else {
+            crossfade.set(crossfade.target.other)
+            reconfigureNow()
+            return
+        }
+        guard crossfade.request(crossfade.target.other), fadeTask == nil else { return }
+        runFade()
+    }
+
+    /// Steps the fade every few milliseconds. The engine ramps each trim step over one block, so the curve stays smooth.
+    private func runFade() {
+        let engine = engine
+        fadeTask = Task { [weak self] in
+            var last = ContinuousClock.now
+            while let self, self.crossfade.isSwitching, !Task.isCancelled {
+                let now = ContinuousClock.now
+                let d = last.duration(to: now)
+                last = now
+                let swap = self.crossfade.advance(by: Double(d.components.seconds) + Double(d.components.attoseconds) * 1e-18)
+                engine.setOutputTrim(self.crossfade.trim)
+                if swap {
+                    // Silent now: take the other side's settings, again if the target moved meanwhile.
+                    repeat {
+                        let side = self.crossfade.target
+                        await self.configure(side: side)
+                        if self.crossfade.target == side { self.crossfade.swapFinished(to: side) }
+                    } while self.crossfade.needsAnotherSwap && !Task.isCancelled
+                    last = .now
+                }
+                try? await Task.sleep(for: .milliseconds(4))
+            }
+            engine.setOutputTrim(1)
+            self?.fadeTask = nil
+            // Edits made during the switch were held back; play them now.
+            if let self, let p = self.project, self.configuredProject != p { self.reconfigureNow() }
+        }
+    }
+
+    /// Configures the engine for a side straight away, skipping the edit debounce.
+    private func configure(side: ListeningSide) async {
+        guard let project else { return }
+        // A debounced edit landing after this would bring back the old side's settings.
+        configureTask?.cancel()
+        do {
+            var c = try await ProjectCompiler.configuration(project: heard(project, side: side), store: .shared, sampleRate: engine.preferredSampleRate)
+            c.headTracked = headTracking
+            try await engine.configure(c)
+            configuredProject = project
+            configuredHeadTracked = c.headTracked
+            configurationGeneration += 1
+        } catch {
+            configurationError = error.localizedDescription
+        }
+    }
+
+    private func reconfigureNow() {
+        guard let project else { return }
+        configuredProject = nil
+        configureTask?.cancel()
+        scheduleConfigure(project)
+    }
+
+    /// Renders three seconds of both sides from the playhead, offline on separate engines, and reads each one's integrated
+    /// loudness with the engine's BS.1770 meter. The reference is then played at the processed side's loudness.
+    private func scheduleLevelMatch(after delay: Duration = .milliseconds(700)) {
+        matchTask?.cancel()
+        guard let project, project.render.supportsReference else { return }
+        let engine = engine
+        let start = playhead
+        matchTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.isMatchingLevels = true
+            defer { self.isMatchingLevels = false }
+            do {
+                let snapshot = project
+                let begin = min(start, max(0, project.timelineSeconds - 3))
+                let request = RenderRequest(startSeconds: begin, durationSeconds: 3, blockFrames: 1024,
+                                            frame: { ProjectCompiler.frame(project: snapshot, time: $0) },
+                                            strikes: project.strikes.filter { $0.timeSeconds >= begin && $0.timeSeconds < begin + 3 }
+                                                .sorted { $0.timeSeconds < $1.timeSeconds })
+                var reference = project
+                reference.render = project.render.referenceStereo()
+                let rate = engine.preferredSampleRate
+                let a = try await ProjectCompiler.configuration(project: project, store: .shared, sampleRate: rate)
+                let b = try await ProjectCompiler.configuration(project: reference, store: .shared, sampleRate: rate)
+                guard let processed = try await engine.measureLoudness(a, request),
+                      let plain = try await engine.measureLoudness(b, request), !Task.isCancelled else { return }
+                self.matchedProject = project
+                self.measuredLoudness = (processed, plain)
+                let gain = LevelMatch.referenceGainDB(processedLUFS: processed, referenceLUFS: plain)
+                guard abs(gain - self.referenceGainDB) > 0.05 else { return }
+                self.referenceGainDB = gain
+                // The engine ramps the master gain, so a new match while the reference plays is heard as a short glide.
+                if self.crossfade.live == .reference, self.fadeTask == nil { self.reconfigureNow() }
+            } catch {}
         }
     }
 
@@ -272,6 +431,7 @@ final class ProjectSession {
                 if Int(hz / 6) > 0, tick % Int(hz / 6) == 0, project.hasMotion { refreshReflections(project) }
             }
             meters = engine.meters()
+            if headTracking, tick % 6 == 0 { headLatency = engine.headLatency() }
             try? await Task.sleep(for: .seconds(1 / hz))
         }
     }

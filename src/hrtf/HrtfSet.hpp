@@ -45,7 +45,10 @@ struct Neighbours {
 };
 
 }  // namespace mspatial::hrtf
-namespace mspatial::core { struct AmbisonicDecoder; }
+namespace mspatial::core {
+struct AmbisonicDecoder;
+enum class DecoderMethod : std::uint32_t;
+}
 namespace mspatial::hrtf {
 using core::AmbisonicDecoder;
 
@@ -74,7 +77,7 @@ public:
 
     std::atomic<int> references{1};
 
-    std::shared_ptr<const AmbisonicDecoder> decoder(std::uint32_t order, std::uint32_t blockFrames);
+    std::shared_ptr<const AmbisonicDecoder> decoder(std::uint32_t order, std::uint32_t blockFrames, core::DecoderMethod method);
 
 private:
     float fifthDistance(Vec3 direction, Neighbours& out) const noexcept;
@@ -84,6 +87,7 @@ private:
     std::mutex decoderMutex_;
     struct CachedDecoder {
         std::uint32_t order, blockFrames;
+        core::DecoderMethod method;
         std::shared_ptr<const AmbisonicDecoder> decoder;
     };
     std::vector<CachedDecoder> decoders_;

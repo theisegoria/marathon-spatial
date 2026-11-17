@@ -50,6 +50,12 @@ public final class EngineInstance {
         var handle: ms_bed
         var bed: AmbisonicBed
     }
+    /// A stereo bed: two head-locked voices panned hard left and right on the stereo bus, where the virtualizer can reach them.
+    struct StereoBedSlot {
+        var left: ms_source
+        var right: ms_source
+        var bed: AmbisonicBed
+    }
 
     public let engine: OpaquePointer
     public let rate: Double
@@ -59,6 +65,15 @@ public final class EngineInstance {
     private var sources: [UUID: SourceSlot] = [:]
     private var bodies: [UUID: BodySlot] = [:]
     private var beds: [UUID: BedSlot] = [:]
+    private var stereoBeds: [UUID: StereoBedSlot] = [:]
+    private var stereoBuffers: [UUID: (left: ms_buffer, right: ms_buffer)] = [:]
+    /// Plain stereo (stereo beds) mixes here, apart from the spatial render, so the virtualizer touches only it.
+    private var stereoBus: ms_bus = 0
+    nonisolated(unsafe) private var loudnessComp: OpaquePointer?
+    nonisolated(unsafe) private var masterChain: OpaquePointer?
+    nonisolated(unsafe) private var virtualizer: OpaquePointer?
+    /// The dynamics last handed to the engine, so an unrelated edit does not restart them.
+    private var dynamicsKey: String?
     private var buffers: [Content: (buffer: ms_buffer, frames: UInt64)] = [:]
     private var bedBuffers: [UUID: ms_buffer] = [:]
     /// Physics instances stay alive until the engine is destroyed: the render side may still hold their callback.
@@ -66,6 +81,14 @@ public final class EngineInstance {
     private var hrtfID: String??
     private var hrtfWidth: Double?
     nonisolated(unsafe) private var roomFloor: OpaquePointer?
+    /// The selected HRTF set's diffuse-field coherence at the room floor's octave centres, for a matched room's tail.
+    private var hrtfCoherence: [Float]?
+    /// The coherence the floor was last given; nil is the library's original fixed crossover.
+    private var floorCoherence: [Float]?
+    /// The floor matches the listener's room (headphones), so it takes the set's coherence.
+    private var roomMatched = false
+    /// Head-orientation prediction as last handed to the engine.
+    private var headPrediction: Bool?
     private var stereo = false
     /// The canceller as the document sets it, before any tracked head, or nil when the output is not 3D speakers.
     private var crosstalk: ms_crosstalk_params?
@@ -114,13 +137,29 @@ public final class EngineInstance {
         self.rate = rate
         self.limiter = limiter
         try check(ms_bus_create(engine, masterBus, &reverbBus), "Creating the reverb bus")
+        try check(ms_bus_create(engine, masterBus, &stereoBus), "Creating the stereo bus")
         var floor: OpaquePointer?
         try check(ms_room_floor_create(Float(rate), nil, &floor), "Creating the room floor")
         roomFloor = floor
+        var compDesc = ms_loudness_comp_desc(sample_rate: Float(rate), channels: 2)
+        var comp: OpaquePointer?
+        try check(ms_loudness_comp_create(&compDesc, &comp), "Creating the loudness compensation")
+        loudnessComp = comp
+        masterChain = studio_master_chain_create(floor, comp)
+        var v = ms_virtualizer_desc()
+        ms_virtualizer_desc_default(&v)
+        v.sample_rate = Float(rate)
+        v.params.enabled = 0
+        var created: OpaquePointer?
+        try check(ms_virtualizer_create(&v, &created), "Creating the stereo virtualizer")
+        virtualizer = created
     }
 
     deinit {
         ms_engine_destroy(engine)
+        studio_master_chain_destroy(masterChain)
+        ms_loudness_comp_destroy(loudnessComp)
+        ms_virtualizer_release(virtualizer)
         ms_room_floor_destroy(roomFloor)
         ms_apple_spatial_destroy(appleStage)
         physics.forEach { ms_physics_destroy($0) }
@@ -132,17 +171,23 @@ public final class EngineInstance {
         stereo = c.render.output == .stereo
         try applyCrosstalk(c.render)
         try applyVirtualBass(c.render)
-        try applyRoomFloor(c.render)
+        try applyMasterChain(c.render, headTracked: c.headTracked)
+        try applyHeadPrediction(c.render)
+        try applyHeadphoneEQ(c.render)
+        try applyDynamics(c.render)
+        try applyVirtualizer(c.render)
         earlyReflections = c.render.earlyReflections
         lateReverb = c.render.lateReverb
         try selectHRTF(c.render.hrtfSet, headWidth: c.render.headWidthMetres)
+        try applyRoomCoherence()
         try applyAcoustics(c)
         try applySources(c)
         try applyBodies(c)
         try applyBeds(c)
         syncAcousticSources(c)
         try check(ms_bus_set_gain(engine, reverbBus, linear(c.render.reverbTrimDB)), "Setting the reverb trim")
-        try check(ms_bus_set_gain(engine, masterBus, linear(c.render.masterGainDB)), "Setting the master gain")
+        masterGain = linear(c.render.masterGainDB)
+        try check(ms_bus_set_gain(engine, masterBus, masterGain * outputTrim), "Setting the master gain")
         if let running {
             let now = running.seconds + Double(framesRendered() - running.base) / rate
             for id in sources.keys where sources[id]?.started == false && sources[id]?.buffer != 0 {
@@ -179,16 +224,119 @@ public final class EngineInstance {
 
     public func commit() throws { try check(ms_engine_commit(engine), "Publishing the scene") }
 
-    private func applyRoomFloor(_ render: RenderSettings) throws {
+    private var masterGain: Float = 1
+    private var outputTrim: Float = 1
+    /// A gain on top of the master volume, 0 to 1, for the A/B switch. The engine ramps a bus gain change over one block, so a
+    /// few steps make a smooth fade.
+    public func setOutputTrim(_ gain: Double) throws {
+        outputTrim = Float(min(1, max(0, gain)))
+        try check(ms_bus_set_gain(engine, masterBus, masterGain * outputTrim), "Setting the output trim")
+        try commit()
+    }
+
+    /// The listener's correction on headphone output; nil or a file the library cannot read turns it off.
+    private func applyHeadphoneEQ(_ render: RenderSettings) throws {
+        guard render.output == .binaural, let eq = render.headphoneEQ, eq.enabled, let parsed = HapticRender.parseEQ(eq.text) else {
+            try check(ms_engine_set_output_eq(engine, nil), "Turning the headphone correction off")
+            return
+        }
+        var p = parsed
+        try check(ms_engine_set_output_eq(engine, &p), "Setting the headphone correction")
+    }
+
+    /// The master bus's processor: the room floor on headphone output, and quiet-listening compensation, which follows the master
+    /// volume (0 dB is the level the mix was made at). Nothing on leaves the bus without a processor, as before either existed.
+    /// A matched room (headphones only) replaces the level with the room's own: its RT60, DRR, early reflections and top.
+    private func applyMasterChain(_ render: RenderSettings, headTracked: Bool) throws {
         let db = render.output == .binaural || render.output == .appleSpatial ? render.roomFloorDB.map { min(0, max(-40, $0)) } : nil
-        if let db, db > -40 {
+        let floorOn = db.map { $0 > -40 } ?? false
+        roomMatched = false
+        if let db, floorOn {
             var p = ms_room_floor_params()
             ms_room_floor_params_default(&p)
             p.level_db = Float(db)
+            if let room = render.matchedRoom, let matched = RoomMatch.floorParams(room, headTracked: headTracked) {
+                p = matched
+                roomMatched = true
+            }
             try check(ms_room_floor_set_params(roomFloor, &p), "Setting the room floor")
-            try check(ms_bus_set_processor(engine, masterBus, ms_room_floor_process, UnsafeMutableRawPointer(roomFloor)), "Connecting the room floor")
+        }
+        let compOn = render.processing.quietListening
+        var comp = OutputDSP.quietListeningParams(volumeDB: render.masterGainDB, enabled: compOn)
+        try check(ms_loudness_comp_set_params(loudnessComp, &comp), "Setting the loudness compensation")
+        studio_master_chain_set(masterChain, floorOn ? 1 : 0, compOn ? 1 : 0)
+        if floorOn || compOn {
+            try check(ms_bus_set_processor(engine, masterBus, studio_master_chain_process, UnsafeMutableRawPointer(masterChain)), "Connecting the master chain")
         } else {
-            try check(ms_bus_set_processor(engine, masterBus, nil, nil), "Disconnecting the room floor")
+            try check(ms_bus_set_processor(engine, masterBus, nil, nil), "Disconnecting the master chain")
+        }
+    }
+
+    /// A matched room's tail reaches the ears with the listener's HRTF set's diffuse-field coherence (the IACC a real room around
+    /// that head has). Default goes back to the floor's original crossover, so an unmatched floor is exactly as before.
+    private func applyRoomCoherence() throws {
+        let want = roomMatched ? hrtfCoherence : nil
+        guard want != floorCoherence else { return }
+        if var c = want {
+            try check(ms_room_floor_set_coherence(roomFloor, &c), "Giving the room floor the HRTF set's coherence")
+        } else {
+            try check(ms_room_floor_set_coherence(roomFloor, nil), "Resetting the room floor's coherence")
+        }
+        floorCoherence = want
+    }
+
+    /// Headphone head tracking extrapolates each timed pose by the latency of the block it is heard in, unless turned off.
+    private func applyHeadPrediction(_ render: RenderSettings) throws {
+        let on = render.headPredictionEnabled
+        guard on != headPrediction else { return }
+        var p = ms_head_prediction()
+        ms_head_prediction_default(&p)
+        p.enabled = on ? 1 : 0
+        try check(ms_engine_set_head_prediction(engine, &p), "Setting head prediction")
+        headPrediction = on
+    }
+
+    /// Head orientation with the host time its sensor measured it (mach_absolute_time ticks; 0 is untimed).
+    public func setHeadOrientation(_ q: SIMD4<Float>, sensorHostTime: UInt64) {
+        ms_head_set_orientation_at(engine, ms_quat(x: q.x, y: q.y, z: q.z, w: q.w), sensorHostTime)
+    }
+
+    /// Motion-to-sound latency over the blocks since the last reset.
+    public func headLatency() -> HeadLatencyReadout {
+        var s = ms_head_latency()
+        _ = ms_engine_get_head_latency(engine, &s)
+        return RoomMatch.readout(s)
+    }
+
+    public func resetHeadLatency() { ms_engine_reset_head_latency(engine) }
+
+    /// Compression and loudness normalisation on the finished output. Off with no target hands the engine nil: the output untouched.
+    private func applyDynamics(_ render: RenderSettings) throws {
+        let o = render.processing
+        let key = "\(o.dynamics.rawValue) \(o.loudnessTargetLUFS.map { String($0) } ?? "-")"
+        if key == dynamicsKey { return }
+        dynamicsKey = key
+        guard var p = OutputDSP.dynamicsParams(o) else {
+            try check(ms_engine_set_dynamics(engine, nil), "Turning the output dynamics off")
+            return
+        }
+        try check(ms_engine_set_dynamics(engine, &p), "Setting the output dynamics")
+    }
+
+    /// Headphones only: the stereo bus played as two speakers in front of the listener.
+    private func applyVirtualizer(_ render: RenderSettings) throws {
+        let o = render.processing
+        let on = render.output == .binaural && o.virtualizer
+        var p = ms_virtualizer_params()
+        ms_virtualizer_get_params(virtualizer, &p)
+        p.angle_degrees = Float(min(45, max(10, o.virtualizerAngleDegrees)))
+        p.room_mix = Float(min(1, max(0, o.virtualizerRoom)))
+        p.enabled = on ? 1 : 0
+        try check(ms_virtualizer_set_params(virtualizer, &p), "Setting the stereo virtualizer")
+        if on {
+            try check(ms_bus_set_processor(engine, stereoBus, studio_virtualizer_bus, UnsafeMutableRawPointer(virtualizer)), "Connecting the stereo virtualizer")
+        } else {
+            try check(ms_bus_set_processor(engine, stereoBus, nil, nil), "Disconnecting the stereo virtualizer")
         }
     }
 
@@ -405,7 +553,8 @@ public final class EngineInstance {
         } else if let url = id == nil ? HRTFCatalog.defaultPack() : nil {
             try check(ms_hrtf_load(url.path, Float(rate), &h), "Loading the HRTF set")
         } else {
-            try check(ms_hrtf_create_sphere(0.0875, Float(rate), &h), "Building the sphere HRTF")
+            let radius = id.flatMap(HRTFSphereVariant.radius(for:)) ?? HRTFSphereVariant.averageRadius
+            try check(ms_hrtf_create_sphere(Float(radius), Float(rate), &h), "Building the sphere HRTF")
         }
         if let width {
             var fitted: OpaquePointer?
@@ -413,9 +562,13 @@ public final class EngineInstance {
             ms_hrtf_release(h)
             h = fitted
         }
-        // The engine keeps its own reference.
+        // The engine keeps its own reference, and so does the virtualizer, which plays its speakers through the same head.
         defer { ms_hrtf_release(h) }
         try check(ms_engine_set_hrtf(engine, h), "Selecting the HRTF set")
+        try check(ms_virtualizer_set_hrtf(virtualizer, h), "Giving the virtualizer the HRTF set")
+        let hz = RoomMatch.coherenceHz.filter { $0 < Float(rate) / 2 }
+        var coherence = [Float](repeating: 0, count: hz.count)
+        hrtfCoherence = hz.count == Int(MS_ROOM_COHERENCE_BANDS) && ms_hrtf_diffuse_coherence(h, hz, UInt32(hz.count), &coherence) == MS_OK ? coherence : nil
         hrtfID = .some(id)
         hrtfWidth = width
     }
@@ -437,6 +590,7 @@ public final class EngineInstance {
         p.propagation_delay = 1
         p.directivity_alpha = Float(s.directivity.dipoleWeight)
         p.directivity_sharpness = Float(s.directivity.power)
+        p.extent_degrees = Float(s.width)
         return p
     }
 
@@ -569,12 +723,13 @@ public final class EngineInstance {
     }
 
     private func applyBeds(_ c: EngineConfiguration) throws {
-        let wanted = Set(c.beds.map(\.bed.id))
+        try applyStereoBeds(c.beds.filter { AmbisonicBed.isStereo(channels: $0.clip.channels.count) })
+        let wanted = Set(c.beds.filter { !AmbisonicBed.isStereo(channels: $0.clip.channels.count) }.map(\.bed.id))
         for (id, slot) in beds where !wanted.contains(id) {
             try check(ms_bed_destroy(engine, slot.handle), "Removing a bed")
             beds[id] = nil
         }
-        for setup in c.beds {
+        for setup in c.beds where !AmbisonicBed.isStereo(channels: setup.clip.channels.count) {
             let bed = setup.bed
             var slot: BedSlot
             if let existing = beds[bed.id] {
@@ -600,11 +755,68 @@ public final class EngineInstance {
         }
     }
 
+    private func applyStereoBeds(_ setups: [EngineBedSetup]) throws {
+        let wanted = Set(setups.map(\.bed.id))
+        for (id, slot) in stereoBeds where !wanted.contains(id) {
+            try check(ms_source_destroy(engine, slot.left), "Removing a stereo bed")
+            try check(ms_source_destroy(engine, slot.right), "Removing a stereo bed")
+            stereoBeds[id] = nil
+        }
+        for setup in setups {
+            let bed = setup.bed
+            var slot: StereoBedSlot
+            if let existing = stereoBeds[bed.id] {
+                slot = existing
+            } else {
+                var l: ms_source = 0, r: ms_source = 0
+                try check(ms_source_create(engine, &l), "Creating a stereo bed")
+                try check(ms_source_create(engine, &r), "Creating a stereo bed")
+                slot = StereoBedSlot(left: l, right: r, bed: bed)
+            }
+            let pair: (left: ms_buffer, right: ms_buffer)
+            if let cached = stereoBuffers[bed.clip] {
+                pair = cached
+            } else {
+                var l: ms_buffer = 0, r: ms_buffer = 0
+                let ch = setup.clip.channels
+                try check(ms_buffer_create(engine, ch[0], UInt64(ch[0].count), 1, Float(setup.clip.sampleRate), &l), "Loading a stereo bed")
+                try check(ms_buffer_create(engine, ch[1], UInt64(ch[1].count), 1, Float(setup.clip.sampleRate), &r), "Loading a stereo bed")
+                pair = (l, r)
+                stereoBuffers[bed.clip] = pair
+            }
+            for (handle, buffer, pan) in [(slot.left, pair.left, Float(-1)), (slot.right, pair.right, Float(1))] {
+                try check(ms_source_set_buffer(engine, handle, buffer, 0, bed.loops ? 1 : 0), "Assigning a stereo bed")
+                var p = ms_source_params()
+                ms_source_params_default(&p)
+                p.mode = MS_SPATIAL_PAN.rawValue
+                p.pan = pan
+                p.gain = linear(bed.gainDB)
+                p.bus = stereoBus
+                p.distance_model = MS_DISTANCE_NONE.rawValue
+                p.doppler = 0
+                p.air_absorption = 0
+                p.near_field = 0
+                p.propagation_delay = 0
+                try check(ms_source_set_params(engine, handle, &p), "Setting a stereo bed")
+            }
+            slot.bed = bed
+            stereoBeds[bed.id] = slot
+        }
+    }
+
     /// Everything starts relative to absolute engine frame `base`, from timeline position `seconds`.
     public func start(from seconds: Double, base: UInt64) throws {
         running = (seconds, base)
         for id in sources.keys where sources[id]?.buffer != 0 { try startSource(id, from: seconds, base: base) }
         for slot in beds.values { try check(ms_bed_play(engine, slot.handle, base), "Starting a bed") }
+        for slot in stereoBeds.values {
+            for h in [slot.left, slot.right] {
+                try check(ms_source_seek(engine, h, 0), "Seeking a stereo bed")
+                try check(ms_source_play(engine, h, base), "Starting a stereo bed")
+            }
+        }
+        // The integrated loudness reads one playback.
+        try check(ms_engine_reset_loudness(engine), "Resetting the loudness meter")
         try commit()
     }
 
@@ -630,6 +842,9 @@ public final class EngineInstance {
         for id in sources.keys { sources[id]?.started = false }
         for slot in sources.values { try check(ms_source_stop(engine, slot.handle), "Stopping a source") }
         for slot in beds.values { try check(ms_bed_stop(engine, slot.handle), "Stopping a bed") }
+        for slot in stereoBeds.values {
+            for h in [slot.left, slot.right] { try check(ms_source_stop(engine, h), "Stopping a stereo bed") }
+        }
         try commit()
     }
 
@@ -717,6 +932,12 @@ public final class EngineInstance {
             var state = ms_source_state()
             if ms_source_get_state(engine, slot.handle, &state) == MS_OK { m.sources[id] = state.level }
         }
+        var l = ms_loudness()
+        if ms_engine_get_loudness(engine, &l) == MS_OK {
+            m.loudness = LoudnessReading(momentaryLUFS: Double(l.momentary_lufs), shortTermLUFS: Double(l.short_term_lufs),
+                                         integratedLUFS: Double(l.integrated_lufs), gainReductionDB: Double(l.gain_reduction_db),
+                                         normalisationDB: Double(l.normalisation_db))
+        }
         return m
     }
 }
@@ -727,6 +948,19 @@ public enum OfflineRender {
     static let settleTicks = 30
 
     public static func run(_ c: EngineConfiguration, _ r: RenderRequest, yield: (RenderBlock) -> Void) throws {
+        _ = try render(c, r, yield: yield)
+    }
+
+    /// The integrated loudness (BS.1770, the engine's own meter on its finished output) of a request, LUFS. -infinity for silence.
+    public static func measureLoudness(_ c: EngineConfiguration, _ r: RenderRequest) throws -> Double {
+        let instance = try render(c, r) { _ in }
+        var l = ms_loudness()
+        guard ms_engine_get_loudness(instance.engine, &l) == MS_OK else { return -.infinity }
+        return Double(l.integrated_lufs)
+    }
+
+    @discardableResult
+    static func render(_ c: EngineConfiguration, _ r: RenderRequest, yield: (RenderBlock) -> Void) throws -> EngineInstance {
         let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, appleBed: c.render.output.usesAppleSpatial, headTracking: false)
         try instance.apply(c)
         try instance.publish(r.frame(r.startSeconds))
@@ -764,6 +998,7 @@ public enum OfflineRender {
             done = end
             yield(RenderBlock(samples: Array(samples[0..<(frames * 2)]), framesDone: done, framesTotal: total))
         }
+        return instance
     }
 }
 
@@ -787,4 +1022,10 @@ public enum HRTFCatalog {
 
     public static func url(for id: String) -> URL? { packs().first { $0.lastPathComponent == id } }
     public static func defaultPack() -> URL? { packs().first }
+    /// The shipped HRTF catalogue (tools/hrtf_catalogue.cpp), when the bundle carries one.
+    public static func shippedCatalogue() -> URL? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("HRTF/catalogue.mshcat"),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
 }

@@ -112,7 +112,7 @@ typedef struct ms_crosstalk_params {
     float head_radius_m;        /* The spherical head of the plant. 0.05 to 0.15. Default 0.0875. */
     float max_boost_db;         /* The most the canceller raises any frequency, 3 to 30. Lower is more robust and less coloured. Default 15. */
     float low_hz, high_hz;      /* The band where crosstalk is cancelled; plain stereo outside it. Default 200 and 7000. */
-    float edge_boost_db;        /* The boost cap towards the band's edges, where the regularisation tightens: 3 to max_boost_db. Default 9. */
+    float edge_boost_db;        /* Ignored since 17 Nov 2026 (one regulariser at every frequency); still validated as 3 to max_boost_db. Default 9. */
     float listener_distance_m;  /* From the centre of the head to each speaker, 0.2 to 5: a laptop about 0.5, desk speakers about 0.8.
                                    Default 0.6. */
     float head_x_m, head_z_m;   /* Where the head is: metres to the right of centre, and back from the speakers. Within 0.5. Default 0. */
@@ -122,6 +122,17 @@ typedef struct ms_crosstalk_params {
     uint32_t equalize;          /* Nonzero flattens the canceller's own colour on the near ear, by at most 6 dB. Default 1. */
     uint32_t model_plant;       /* Nonzero designs on the spherical head even when the engine has an HRTF set; 0, the default, designs
                                    on the engine's current set, so the canceller cancels the listener's own head. */
+    /* Added 17 Nov 2026. Each is off at 0, which keeps the design exactly as before; a zeroed struct is valid. */
+    float robust_yaw_degrees;   /* The design also holds for the head turned this far either way: 0 to 20. Default 6. */
+    float robust_height_m;      /* And for the head this far above and below the speakers' height: 0 to 0.1. Default 0.04. The plant
+                                   then has elevation: the HRTF set's own measurements, or the sphere's geometry on the model plant. */
+    float desk_height_m;        /* A desk under the speakers, as one mirror-image speaker in the plant: the speakers' height above it,
+                                   0.02 to 0.5, or 0 for no desk. Default 0. */
+    float desk_reflection;      /* The desk's pressure reflection coefficient, 0 to 0.95 (a hard desk about 0.7). Used when
+                                   desk_height_m is set. Default 0.7. */
+    uint32_t crossfade_blocks;  /* How many render blocks a new canceller crosses over from the old one in, 1 to 64 (0 takes 1). A
+                                   new design arriving during a crossfade waits for it to finish; a newer one replaces the waiting one.
+                                   Default 4. */
 } ms_crosstalk_params;
 
 void ms_crosstalk_params_default(ms_crosstalk_params* params);
@@ -148,6 +159,14 @@ ms_status ms_head_position_median(const ms_head_position* readings, uint32_t cou
 
 /* Engine */
 
+/* How the ambisonic mix (beds, voice overflow, extent, late reverb) is decoded to the ears. Direct HRTF voices are unaffected. */
+typedef enum ms_binaural_decoder {
+    MS_BINAURAL_DECODER_DEFAULT = 0,           /* MS_BINAURAL_DECODER_MAGLS (beds stay directional; room tails get the set's coherence elsewhere) */
+    MS_BINAURAL_DECODER_LEAST_SQUARES = 1,     /* Complex least squares at every frequency: dull and in-head at low orders. */
+    MS_BINAURAL_DECODER_MAGLS = 2,             /* Least squares below a cut-on of 1.5 to 2 kHz by order, magnitude-only fit above. */
+    MS_BINAURAL_DECODER_MAGLS_COVARIANCE = 3,  /* MAGLS, then a diffuse field gets the HRTF set's interaural coherence and energy. */
+} ms_binaural_decoder;
+
 typedef struct ms_engine_desc {
     uint32_t api_version;       /* MS_API_VERSION */
     float sample_rate;          /* 8000 to 192000 */
@@ -164,6 +183,7 @@ typedef struct ms_engine_desc {
     float air_humidity_percent;
     uint32_t limiter;           /* Nonzero: a master peak limiter at 0 dBFS. Off keeps measurements linear. */
     ms_speaker_layout speakers; /* count 0 for headphones; see ms_speaker_layout_preset. */
+    uint32_t binaural_decoder;  /* ms_binaural_decoder; 0 is the default. Applies to sets selected after creation too. */
 } ms_engine_desc;
 
 void ms_engine_desc_default(ms_engine_desc* desc);
@@ -195,6 +215,9 @@ uint64_t ms_engine_render_speakers(ms_engine* engine, float* const* channels, ui
    milliseconds) and the engine crosses over to them, so the sweet spot follows the listener. It adds latency_frames of delay while on. MS_ERR_INVALID_ARGUMENT for parameters out of range, MS_ERR_UNSUPPORTED on a
    speaker-layout engine. NULL turns it off. */
 ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* params);
+/* As ms_engine_set_crosstalk, with the host time (mach_absolute_time ticks) the head position it is designed for was measured, for
+   ms_engine_get_canceller_latency; 0 is untimed. */
+ms_status ms_engine_set_crosstalk_at(ms_engine* engine, const ms_crosstalk_params* params, uint64_t measured_host_time);
 /* The delay the canceller adds while on, in frames; 0 when it is off. */
 uint32_t ms_engine_crosstalk_latency_frames(const ms_engine* engine);
 /* Switches a headphone engine to a two-speaker layout, such as MS_SPEAKERS_STEREO, or back to headphones with NULL, at the next commit.
@@ -275,6 +298,64 @@ ms_status ms_listener_set_pose(ms_engine* engine, ms_vec3 position, ms_vec3 velo
 /* Head orientation relative to the listener pose, from any tracker. Takes effect at the next block without a commit. */
 void ms_head_set_orientation(ms_engine* engine, ms_quat orientation);
 
+/* Head tracking latency
+ *
+ * Motion-to-sound latency is the time from the head moving to the ears hearing the sound field turn with it; under about 60 ms is the
+ * usual target. The engine estimates it per block as the age of the pose it renders with (the render time less the time the sensor
+ * measured the pose) plus the render-to-ear latency of that block: how long until the block is heard, which is the output buffer, the
+ * device and stream latency and safety offset, any frames already rendered and waiting, and the crosstalk canceller's delay; for head
+ * orientation also the lag of the engine's direction smoothing (smoothing_seconds) and half a block, since each block crossfades from
+ * the last filters to the new ones and a new pose is half heard at its middle. An offline harness that recovers the direction heard
+ * from the rendered signal agrees with this estimate within a block (tests/head_latency_tests.cpp).
+ * Times are host times: mach_absolute_time ticks. Core Motion's CMLogItem.timestamp is seconds of the same uptime clock, so a
+ * headphone pose's time is that times 1e9 * denom / numer from mach_timebase_info. */
+
+/* Head orientation as ms_head_set_orientation, with the host time its sensor measured it. sensor_host_time 0 is an untimed pose: it
+   renders, but nothing predicts from it or counts it. ms_head_set_orientation stamps the pose with the time of the call and never
+   predicts from it. Any thread; calls from several threads are serialised. */
+void ms_head_set_orientation_at(ms_engine* engine, ms_quat orientation, uint64_t sensor_host_time);
+
+/* Prediction: the orientation is extrapolated forward, at the angular velocity of the last poses, by the motion-to-sound latency of the
+   block being rendered, so the field heard matches where the head is when it is heard. Only timed poses
+   are predicted. A pose older than 250 ms (the tracker stopped) is held, not extrapolated. */
+typedef struct ms_head_prediction {
+    uint32_t enabled;        /* Default 1. */
+    float max_horizon_ms;    /* The furthest a pose is extrapolated, 0 to 250. Default 100. */
+    float max_rate_deg_s;    /* Angular velocity is held to this, 30 to 2000. Default 600. */
+    float smoothing_ms;      /* Time constant of the velocity's smoothing between poses, 0 (none) to 100. Default 8. */
+    float window_ms;         /* The velocity is the turn since the newest earlier pose at least this old: longer is steadier under
+                                sensor jitter, shorter follows a change of speed sooner. 2 to 100. Default 20. */
+    float knee_deg_s;        /* Turns slower than this are extrapolated less, by (r / knee)^2 / (1 + (r / knee)^2), so a still head's
+                                sensor jitter does not become wobble. 0 (none) to 200. Default 30. */
+} ms_head_prediction;
+void ms_head_prediction_default(ms_head_prediction* params);
+/* Takes effect at the next pose. MS_ERR_INVALID_ARGUMENT out of range. */
+ms_status ms_engine_set_head_prediction(ms_engine* engine, const ms_head_prediction* params);
+
+/* The output's timing for the render call that follows on the same thread: the host time of the call (an IOProc's inNow), the host
+   time its first frame is passed to the hardware (inOutputTime; 0 when unknown, taken as the call's time), and the frames of device,
+   stream and safety offset latency after that. ms_output calls it itself. Without it a call is timed as rendering now, its frames
+   played one buffer later plus ms_engine_set_output_latency. Render thread only. */
+void ms_engine_set_render_timing(ms_engine* engine, uint64_t render_host_time, uint64_t output_host_time, uint32_t latency_frames);
+/* For hosts that render without timestamps: the latency after the buffer, in seconds, 0 to 1. Default 0. Any thread. */
+void ms_engine_set_output_latency(ms_engine* engine, float seconds);
+
+/* Motion-to-sound latency, in milliseconds, over the blocks since the last reset. */
+typedef struct ms_head_latency {
+    float last_ms, mean_ms, p95_ms, max_ms; /* Pose age at render plus render-to-ear, per block. p95 to 0.25 ms. */
+    float pose_age_ms;                      /* The last block's: render time less the pose's sensor time. */
+    float render_to_ear_ms;                 /* The last block's: render time to its first frame at the ear. */
+    float prediction_ms;                    /* How far the last block's pose was extrapolated; 0 when not. */
+    uint64_t blocks;                        /* Blocks counted: binaural blocks with a timed pose. */
+} ms_head_latency;
+/* Head orientation (headphones). Lock-free on both sides: the render side only writes atomics. MS_ERR_INVALID_ARGUMENT for NULL. */
+ms_status ms_engine_get_head_latency(const ms_engine* engine, ms_head_latency* stats);
+/* The crosstalk canceller following a tracked head position (2.0 and 2.1 speakers): the age of the position the canceller in use was
+   designed for, from ms_engine_set_crosstalk_at, plus render-to-ear. Counted on blocks the canceller runs with a timed position. */
+ms_status ms_engine_get_canceller_latency(const ms_engine* engine, ms_head_latency* stats);
+/* Both statistics start again at the next block. */
+void ms_engine_reset_head_latency(ms_engine* engine);
+
 /* Sample buffers. Immutable once created; the engine owns a copy, resampled to its rate. */
 
 ms_status ms_buffer_create(ms_engine* engine, const float* interleaved, uint64_t frames, uint32_t channels, float sample_rate,
@@ -336,6 +417,16 @@ typedef struct ms_source_params {
        the path to the listener, and a source behind a door still excites its own room. */
     ms_bus send_bus[MS_MAX_SENDS];
     float send_gain[MS_MAX_SENDS];
+    /* Source extent: the angular width, in degrees, a volumetric source subtends at the listener (an engine, a waterfall, a
+       crowd, a wide fire). 0 (the default) is a point source and renders exactly as before; 0 to 180, anything else is
+       MS_ERR_INVALID_ARGUMENT. A wide source keeps its centre direction: a share sin(extent / 2) of its energy is spread
+       over four decorrelated (velvet-noise) virtual points evenly across the width, each blurred to a cap, through the
+       ambisonic mix, and the rest stays a point at the centre, convolved or mixed as usual. The spread is scaled so the
+       energy at the ears (or speakers) matches a point at the centre: a wider source is no louder; it loses ILD/ITD
+       sharpness and interaural coherence instead. Changes glide over one block. The width lies in the plane through the centre direction
+       and the listener's up axis (horizontal for a source on the horizon). Ignored for MS_SPATIAL_PAN and by an engine
+       with ambisonic_order 0, which has no mix to spread into. Reflections and sends are unaffected. */
+    float extent_degrees;
 } ms_source_params;
 
 /* Pulls mono frames on the render side. Returns the frames written; fewer than asked ends the source. Must obey the

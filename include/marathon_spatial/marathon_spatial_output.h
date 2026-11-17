@@ -58,6 +58,9 @@ void ms_head_tracker_stop(ms_head_tracker* tracker);
 void ms_head_tracker_destroy(ms_head_tracker* tracker);
 /* The latest smoothed position. valid is 0 until someone is seen, and again once no one has been for half a second. Any thread. */
 void ms_head_tracker_get(const ms_head_tracker* tracker, ms_head_position* head);
+/* As ms_head_tracker_get, with when that position was measured: the camera frame's capture time on the host clock (mach_absolute_time
+   ticks) less the lag of the smoothing, for ms_engine_set_crosstalk_at. 0 when the position is invalid or the frame had no time. */
+void ms_head_tracker_get_at(const ms_head_tracker* tracker, ms_head_position* head, uint64_t* measured_host_time);
 /* Measures once where the listener sits, then turns the camera off, so nothing watches them afterwards: starts the camera, reads
    twenty times a second for `seconds` (0 takes 2, up to 10), stops it, and gives the median (ms_head_position_median). Blocks for
    that long: call it off the main and audio threads. MS_ERR_NOT_FOUND when no one was in view long enough; the camera is stopped

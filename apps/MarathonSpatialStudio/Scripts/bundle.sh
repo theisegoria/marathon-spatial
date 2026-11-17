@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export MARATHON_SPATIAL_REQUIRE_LINKED=1
-Scripts/link_tactile.sh  # the DualSense adaptor, when inside the Marathon repository
+Scripts/link_tactile.sh  # the DualSense adaptor, when a vendored copy is present
 swift package --manifest-cache none describe >/dev/null
 swift build -c "${1:-release}" --product MarathonSpatialStudio
 BIN="$(swift build -c "${1:-release}" --show-bin-path)/MarathonSpatialStudio"
