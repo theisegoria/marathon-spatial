@@ -7,6 +7,7 @@
 #define MARATHON_SPATIAL_OUTPUT_H
 
 #include "marathon_spatial.h"
+#include "marathon_spatial_apple.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -57,6 +58,16 @@ void ms_head_tracker_stop(ms_head_tracker* tracker);
 void ms_head_tracker_destroy(ms_head_tracker* tracker);
 /* The latest smoothed position. valid is 0 until someone is seen, and again once no one has been for half a second. Any thread. */
 void ms_head_tracker_get(const ms_head_tracker* tracker, ms_head_position* head);
+/* Measures once where the listener sits, then turns the camera off, so nothing watches them afterwards: starts the camera, reads
+   twenty times a second for `seconds` (0 takes 2, up to 10), stops it, and gives the median (ms_head_position_median). Blocks for
+   that long: call it off the main and audio threads. MS_ERR_NOT_FOUND when no one was in view long enough; the camera is stopped
+   whatever the result. Store the result as the manual listening position. */
+ms_status ms_head_tracker_measure(ms_head_tracker* tracker, float seconds, ms_head_position* head);
+
+/* Puts the stage after a speaker engine's render on this output, which then plays the stage's binaural stereo; NULL removes it. Only
+   while the output is stopped (MS_ERR_INVALID_ARGUMENT otherwise, or for a stereo engine). The stage must outlive its use here.
+   The stage's max_frames must cover the device's buffer. */
+ms_status ms_output_set_apple_spatial(ms_output* output, ms_apple_spatial* stage);
 
 typedef struct ms_output_stats {
     uint64_t callbacks;

@@ -139,10 +139,14 @@ Marathon Spatial is being built in the open, and not everything above runs yet.
 | Marathon Spatial Studio | Builds on the library, with offline render tests. Used and listened to on macOS 27 |
 | Bundled measured HRTF sets | Four sets in [`data/hrtf`](data/hrtf/PROVENANCE.md) |
 | Loudspeaker layouts: VBAP panning and an AllRAD decoder, mono to 7.1.4 and custom | In the tree, with CPU tests; through the C API |
-| Crosstalk cancellation on two speakers: 2x2 regularised inverse over nearby head positions, band-limited, 5.3 ms of delay | In the tree, with CPU tests against a spherical-head model; in Studio as 3D speakers. Not yet listened to |
+| Crosstalk cancellation on two speakers: 2x2 regularised inverse over nearby head positions, band-limited, 5.3 ms of delay | In the tree, with CPU tests; designed on the engine's HRTF set (27 to 30 dB of cancellation on the four bundled heads), or on a spherical head; in Studio as 3D speakers, with a manual seat and a one-time camera measurement. Not yet listened to |
 | Camera position tracking that steers the canceller | In the tree; the box-to-position maths is tested. The camera path has not run |
 | Multichannel live output: a channel per speaker, layout read from the device | In the tree, with CPU tests of the layout mapping and channel writing. Not yet run on a multichannel device |
 | Plain stereo speaker path | In Studio: an equal-power pan with distance gain and no reflections |
+| Virtual bass for small speakers: 2nd to 4th harmonics of the band they cannot play, level-independent; on the engine output and alone | In the tree, with CPU tests; through the C API (`marathon_spatial_bass.h`) and in Studio for speaker output. Not listened to |
+| Latency measurement: a log chirp and a GCC-PHAT delay estimate, for aligning a controller speaker with the main output | In the tree, with CPU tests (`marathon_spatial_latency.h`). The host records |
+| Head-width fit of any HRTF set; a front-or-behind listening test that picks a set (Studio) | In the tree, with CPU tests. Not listened to |
+| Audio to haptics: any sound to a two-hand vibration stream (low band passed through, one pitch-matched carrier for the rest, a burst per onset, presets per kind of sound) | In the tree, with CPU tests; through the C API (`marathon_spatial_haptics.h`) and in Studio's Haptics workspace. Never felt on a controller; every value is a starting point |
 
 Tests measure cues, levels and timing, and the author has listened to the result on headphones through Studio.
 

@@ -185,6 +185,33 @@ void ms_crosstalk_params_default(ms_crosstalk_params* p) {
     p->listener_distance_m = 0.6f;
     p->robust_radius_m = 0.03f;
     p->equalize = 1;
+    p->model_plant = 0;
+}
+
+ms_status ms_head_position_median(const ms_head_position* readings, uint32_t count, uint32_t minValid, ms_head_position* head) {
+    if (!head || (count && !readings)) return MS_ERR_INVALID_ARGUMENT;
+    *head = ms_head_position{};
+    std::vector<float> xs, zs;
+    xs.reserve(count);
+    zs.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+        if (readings[i].valid && std::isfinite(readings[i].x_m) && std::isfinite(readings[i].z_m)) {
+            xs.push_back(readings[i].x_m);
+            zs.push_back(readings[i].z_m);
+        }
+    const std::size_t need = minValid ? minValid : std::max<std::size_t>(3, count / 3);
+    if (xs.size() < need || xs.empty()) return MS_ERR_NOT_FOUND;
+    const auto median = [](std::vector<float>& v) {
+        const std::size_t mid = v.size() / 2;
+        std::nth_element(v.begin(), v.begin() + mid, v.end());
+        if (v.size() % 2) return v[mid];
+        const float upper = v[mid];
+        return 0.5f * (upper + *std::max_element(v.begin(), v.begin() + mid));
+    };
+    head->x_m = median(xs);
+    head->z_m = median(zs);
+    head->valid = 1;
+    return MS_OK;
 }
 
 ms_status ms_head_position_from_body(float centreX, float width, float fovDegrees, float bodyWidth, ms_head_position* head) {
@@ -220,10 +247,20 @@ ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* 
     // Designed before the lock: it takes a few milliseconds, and nothing it reads changes after creation.
     std::unique_ptr<mspatial::core::CrosstalkFilter> filter;
     if (params && params->enabled) {
-        filter = mspatial::core::designCrosstalk(*params, e.rate, e.B, e.desc.speed_of_sound);
+        // On the listener's own HRTF set when one is chosen: the measured head, not the sphere.
+        const mspatial::hrtf::HrtfSet* set = nullptr;
+        {
+            Guard guard(engine);
+            set = params->model_plant ? nullptr : e.currentSet;
+            if (set) ms_hrtf_retain(asHandle(const_cast<mspatial::hrtf::HrtfSet*>(set)));
+        }
+        filter = mspatial::core::designCrosstalk(*params, e.rate, e.B, e.desc.speed_of_sound, set);
+        if (set) ms_hrtf_release(asHandle(const_cast<mspatial::hrtf::HrtfSet*>(set)));
         if (!filter || filter->partitions > e.crosstalkPartitions) return MS_ERR_INVALID_ARGUMENT;
     }
     Guard guard(engine);
+    e.crosstalkKnown = filter != nullptr;
+    if (filter) e.crosstalkParams = *params;
     if (!filter && !e.currentCrosstalk) return MS_OK;
     e.currentCrosstalk = filter.get();
     if (filter) e.heldCrosstalk.push_back(std::move(filter));
@@ -245,6 +282,16 @@ ms_status ms_engine_set_speaker_layout(ms_engine* engine, const ms_speaker_layou
     e.currentLayout = built.get();
     if (built) e.heldLayouts.push_back(std::move(built));
     queue(e, CommandType::SetSpeakers, 0, 0, 0, 0, 0.0, const_cast<mspatial::core::SpeakerLayout*>(e.currentLayout));
+    return MS_OK;
+}
+
+ms_status ms_engine_set_virtual_bass(ms_engine* engine, const ms_virtual_bass_params* params) {
+    if (!engine || !engine->virtualBass) return MS_ERR_INVALID_ARGUMENT;
+    if (params) {
+        const ms_status status = ms_virtual_bass_set_params(engine->virtualBass.get(), params);
+        if (status != MS_OK) return status;
+    }
+    engine->virtualBassOn.store(params != nullptr, std::memory_order_release);
     return MS_OK;
 }
 
@@ -335,6 +382,9 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
         mach_timebase_info(&timebase);
         auto owned = std::make_unique<ms_engine>();
         ms_engine& e = *owned;
+        ms_virtual_bass* virtualBass = nullptr;
+        if (ms_virtual_bass_create(d.sample_rate, nullptr, &virtualBass) != MS_OK) return MS_ERR_OUT_OF_MEMORY;
+        e.virtualBass.reset(virtualBass);
         e.desc = d;
         e.ticksToSeconds = static_cast<double>(timebase.numer) / timebase.denom * 1e-9;
         e.desc.max_hrtf_voices = std::min(d.max_hrtf_voices, d.max_sources);
@@ -614,18 +664,39 @@ void ms_hrtf_get_info(const ms_hrtf* hrtf, ms_hrtf_info* info) {
 }
 
 void ms_hrtf_retain(ms_hrtf* hrtf) { asSet(hrtf)->references.fetch_add(1, std::memory_order_relaxed); }
+ms_status ms_hrtf_fit_head(const ms_hrtf* hrtf, float head_width_m, ms_hrtf** fitted) {
+    if (!hrtf || !fitted || !(head_width_m >= 0.12f && head_width_m <= 0.18f)) return MS_ERR_INVALID_ARGUMENT;
+    *fitted = nullptr;
+    const auto* set = reinterpret_cast<const HrtfSet*>(hrtf);
+    try {
+        // A head's width against its acoustic radius: 0.152 m wide is the 0.0875 m sphere.
+        *fitted = asHandle(mspatial::hrtf::scaleHeadSet(*set, head_width_m * (0.0875f / 0.152f)).release());
+        return *fitted ? MS_OK : MS_ERR_OUT_OF_MEMORY;
+    } catch (const std::bad_alloc&) {
+        return MS_ERR_OUT_OF_MEMORY;
+    }
+}
+
 void ms_hrtf_release(ms_hrtf* hrtf) {
     if (hrtf && asSet(hrtf)->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete asSet(hrtf);
 }
 
 ms_status ms_engine_set_hrtf(ms_engine* engine, ms_hrtf* hrtf) {
     if (!engine || !hrtf) return MS_ERR_INVALID_ARGUMENT;
-    Guard guard(engine);
-    try {
-        return selectHrtf(*engine, asSet(hrtf));
-    } catch (const std::bad_alloc&) {
-        return MS_ERR_OUT_OF_MEMORY;
+    ms_crosstalk_params redesign{};
+    bool again = false;
+    {
+        Guard guard(engine);
+        try {
+            if (const ms_status status = selectHrtf(*engine, asSet(hrtf)); status != MS_OK) return status;
+        } catch (const std::bad_alloc&) {
+            return MS_ERR_OUT_OF_MEMORY;
+        }
+        again = engine->crosstalkKnown && !engine->crosstalkParams.model_plant;
+        redesign = engine->crosstalkParams;
     }
+    // A canceller designed on the old head is re-designed on the new one.
+    return again ? ms_engine_set_crosstalk(engine, &redesign) : MS_OK;
 }
 
 ms_status ms_listener_set_pose(ms_engine* engine, ms_vec3 position, ms_vec3 velocity, ms_vec3 forward, ms_vec3 up) {

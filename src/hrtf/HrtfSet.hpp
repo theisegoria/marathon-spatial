@@ -92,6 +92,8 @@ private:
 std::unique_ptr<HrtfSet> buildSet(const RawHrirSet& raw, const BuildOptions& options);
 std::unique_ptr<HrtfSet> buildSphereSet(float headRadius, float sampleRate);
 std::unique_ptr<HrtfSet> resampleSet(const HrtfSet& set, float sampleRate);
+// The same set fitted to another head width: every onset delay, and so every interaural delay, scaled by the ratio of radii.
+std::unique_ptr<HrtfSet> scaleHeadSet(const HrtfSet& set, float headRadius);
 ms_status saveSet(const HrtfSet& set, const char* path);
 std::unique_ptr<HrtfSet> loadSet(const char* path, ms_status& status);
 // Whether the second receiver in a SOFA file is the left ear. The responses decide, since the head shadow cannot lie and some

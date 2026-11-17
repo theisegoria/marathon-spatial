@@ -6,6 +6,8 @@
 #include <cmath>
 
 #include "Fft.hpp"
+#include "hrtf/HrtfSet.hpp"
+#include <unordered_map>
 
 namespace mspatial::core {
 namespace {
@@ -65,6 +67,61 @@ Matrix rawPlant(const ms_crosstalk_params& p, const Head& head, double hz, doubl
     return h;
 }
 
+// The plant from a measured set on a frequency grid of N points: each filter's spectrum is taken once, by FFT, and kept.
+class MeasuredPlant {
+public:
+    MeasuredPlant(const hrtf::HrtfSet& set, std::uint32_t N) : set_(set), N_(N), fft_(N), time_(N), re_(N / 2), im_(N / 2) {}
+    // [ear][speaker] at grid bin k, before normalisation, for the speakers the parameters place and the head where it is.
+    Matrix at(const ms_crosstalk_params& p, const Head& head, std::uint32_t k, double c) {
+        const double span = p.speaker_span_degrees * kPiD / 180.0, D = p.listener_distance_m;
+        const double omega = 2.0 * kPiD * k * set_.sampleRate / N_;
+        const double speakerX[2] = {-D * std::sin(span), D * std::sin(span)}, speakerZ = -D * std::cos(span);
+        const double rightX = std::cos(head.yaw), rightZ = -std::sin(head.yaw);   // the head's right
+        const double frontX = -std::sin(head.yaw), frontZ = -std::cos(head.yaw);  // and where it faces
+        Matrix h{};
+        for (int speaker = 0; speaker < 2; ++speaker) {
+            const double ux = speakerX[speaker] - head.x, uz = speakerZ - head.z, r = std::hypot(ux, uz);
+            // The direction in the head's frame: +x right, -z ahead, as the set's directions are.
+            const Vec3 local(static_cast<float>((ux * rightX + uz * rightZ) / r), 0.0f, static_cast<float>(-(ux * frontX + uz * frontZ) / r));
+            hrtf::Neighbours n;
+            set_.query(local, n);
+            for (int ear = 0; ear < 2; ++ear) {
+                Complex sum{};
+                double delay = 0.0;
+                for (int i = 0; i < 4; ++i) {
+                    if (n.weight[i] <= 0.0f) continue;
+                    sum += static_cast<double>(n.weight[i]) * spectrum(n.index[i], ear)[k];
+                    delay += static_cast<double>(n.weight[i]) * set_.delays[static_cast<std::size_t>(n.index[i]) * 2 + ear];
+                }
+                h[ear][speaker] = D / r * sum * std::polar(1.0, -omega * (r / c + delay / set_.sampleRate));
+            }
+        }
+        return h;
+    }
+
+private:
+    const std::vector<Complex>& spectrum(std::uint32_t direction, int ear) {
+        const std::uint64_t key = static_cast<std::uint64_t>(direction) * 2 + static_cast<std::uint64_t>(ear);
+        auto found = cache_.find(key);
+        if (found != cache_.end()) return found->second;
+        std::fill(time_.begin(), time_.end(), 0.0f);
+        const float* taps = set_.filters.data() + key * set_.taps;
+        std::copy(taps, taps + std::min(set_.taps, N_), time_.begin());
+        fft_.forward(time_.data(), re_.data(), im_.data());
+        const std::uint32_t bins = N_ / 2;
+        std::vector<Complex> s(bins + 1);
+        s[0] = 0.5 * re_[0];
+        s[bins] = 0.5 * im_[0];
+        for (std::uint32_t b = 1; b < bins; ++b) s[b] = Complex(0.5 * re_[b], 0.5 * im_[b]);
+        return cache_.emplace(key, std::move(s)).first->second;
+    }
+    const hrtf::HrtfSet& set_;
+    std::uint32_t N_;
+    RealFft fft_;
+    std::vector<float> time_, re_, im_;
+    std::unordered_map<std::uint64_t, std::vector<Complex>> cache_;
+};
+
 Matrix multiply(const Matrix& a, const Matrix& b) {
     Matrix out{};
     for (int i = 0; i < 2; ++i)
@@ -101,8 +158,20 @@ void crosstalkPlant(const ms_crosstalk_params& p, double hz, double c, Complex o
         for (int j = 0; j < 2; ++j) out[i][j] = h[i][j] / reference;
 }
 
-std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, float rate, std::uint32_t B, double c) {
+void crosstalkPlantMeasured(const ms_crosstalk_params& p, const hrtf::HrtfSet& set, double hz, double c, Complex out[2][2]) {
+    // On a fine grid, at the bin nearest hz.
+    constexpr std::uint32_t N = 1u << 14;
+    MeasuredPlant plant(set, N);
+    const auto k = static_cast<std::uint32_t>(std::clamp(std::lround(hz * N / set.sampleRate), 0L, static_cast<long>(N / 2)));
+    const Matrix h = plant.at(p, {p.head_x_m, p.head_z_m, p.head_yaw_degrees * kPiD / 180.0}, k, c);
+    const Complex reference = plant.at(p, {0.0, 0.0, 0.0}, k, c)[0][0];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j) out[i][j] = h[i][j] / reference;
+}
+
+std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, float rate, std::uint32_t B, double c, const hrtf::HrtfSet* set) {
     if (!valid(p) || !(rate > 0.0f) || B == 0) return nullptr;
+    if (set && (set->sampleRate != rate || set->directions < 4 || set->taps == 0)) set = nullptr;
     auto f = std::make_unique<CrosstalkFilter>();
     f->taps = rate > 64000.0f ? 4096 : 2048;  // About 43 ms: fine enough in the bass that the band edge stays put.
     f->blockFrames = B;
@@ -131,6 +200,9 @@ std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, f
         return 1.0 / (4.0 * cap * cap);
     };
     const double betaMiddle = betaFor(p.max_boost_db), betaEdge = betaFor(p.edge_boost_db);
+    std::unique_ptr<MeasuredPlant> measured;
+    if (set) measured = std::make_unique<MeasuredPlant>(*set, N);
+    const auto plantAt = [&](const Head& head, std::uint32_t k, double hz) { return measured ? measured->at(p, head, k, c) : rawPlant(p, head, hz, c); };
     std::vector<Matrix> C(bins + 1);
     std::vector<double> nearPower(bins + 1), weight(bins + 1);
     for (std::uint32_t k = 0; k <= bins; ++k) {
@@ -138,11 +210,11 @@ std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, f
         weight[k] = bandWeight(hz, p.low_hz, p.high_hz);
         const double s = edgeShape(hz, p.low_hz, p.high_hz);
         const double beta = std::pow(betaMiddle, 1.0 - s) * std::pow(betaEdge, s);
-        const Complex reference = rawPlant(p, {0.0, 0.0, 0.0}, hz, c)[0][0];
+        const Complex reference = plantAt({0.0, 0.0, 0.0}, k, hz)[0][0];
         std::vector<Matrix> plants;
         Matrix normal{}, adjointSum{};
         for (const Head& head : heads) {
-            Matrix h = rawPlant(p, head, hz, c);
+            Matrix h = plantAt(head, k, hz);
             for (int i = 0; i < 2; ++i)
                 for (int j = 0; j < 2; ++j) h[i][j] = weight[k] * h[i][j] / reference + (i == j ? 1.0 - weight[k] : 0.0);
             const Matrix ha = adjoint(h), hh = multiply(ha, h);

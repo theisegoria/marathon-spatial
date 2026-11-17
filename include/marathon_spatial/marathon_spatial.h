@@ -120,6 +120,8 @@ typedef struct ms_crosstalk_params {
     float robust_radius_m;      /* The design holds over head positions this far around the head: 0 designs for the point alone. 0 to
                                    0.1. Default 0.03. */
     uint32_t equalize;          /* Nonzero flattens the canceller's own colour on the near ear, by at most 6 dB. Default 1. */
+    uint32_t model_plant;       /* Nonzero designs on the spherical head even when the engine has an HRTF set; 0, the default, designs
+                                   on the engine's current set, so the canceller cancels the listener's own head. */
 } ms_crosstalk_params;
 
 void ms_crosstalk_params_default(ms_crosstalk_params* params);
@@ -140,6 +142,9 @@ ms_status ms_head_position_from_body(float centre_x, float width, float horizont
    further out than listener_distance_m they are, each held to what the design accepts. head_yaw_degrees is left as it is. An invalid
    position centres the canceller again. */
 void ms_crosstalk_params_follow_head(ms_crosstalk_params* params, const ms_head_position* head);
+/* One position from many readings, for a one-time measurement: the median of x_m and of z_m over the valid readings. Fails with
+   MS_ERR_NOT_FOUND, and an invalid result, when fewer than min_valid readings are valid (0 takes a third of count, at least 3). */
+ms_status ms_head_position_median(const ms_head_position* readings, uint32_t count, uint32_t min_valid, ms_head_position* head);
 
 /* Engine */
 
@@ -248,6 +253,10 @@ ms_status ms_hrtf_load(const char* path, float sample_rate, ms_hrtf** hrtf);
 ms_status ms_hrtf_import_sofa(const char* path, const ms_hrtf_import_options* options, ms_hrtf** hrtf);
 /* An analytic rigid sphere with ears at +-90 degrees. Needs no data; useful as a neutral fallback and a reference. */
 ms_status ms_hrtf_create_sphere(float head_radius_m, float sample_rate, ms_hrtf** hrtf);
+/* A new set: the same pinnae fitted to a listener's head width, ear to ear above the ears, 0.12 to 0.18 m (0.152 m is average): every
+   interaural delay scaled by the ratio of head sizes. A wrong head size is a main cause of sounds that sit at the wrong angle. Release
+   both sets when done. */
+ms_status ms_hrtf_fit_head(const ms_hrtf* hrtf, float head_width_m, ms_hrtf** fitted);
 ms_status ms_hrtf_save(const ms_hrtf* hrtf, const char* path);
 void ms_hrtf_get_info(const ms_hrtf* hrtf, ms_hrtf_info* info);
 /* The set's interaural coherence in a diffuse field at each frequency: Re sum(w HL conj HR) / sqrt(sum w|HL|^2 sum w|HR|^2) over its

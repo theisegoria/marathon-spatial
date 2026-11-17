@@ -54,6 +54,8 @@ public final class EngineInstance {
     public let engine: OpaquePointer
     public let rate: Double
     public let limiter: Bool
+    public let appleBed: Bool
+    nonisolated(unsafe) public private(set) var appleStage: OpaquePointer?
     private var sources: [UUID: SourceSlot] = [:]
     private var bodies: [UUID: BodySlot] = [:]
     private var beds: [UUID: BedSlot] = [:]
@@ -62,9 +64,13 @@ public final class EngineInstance {
     /// Physics instances stay alive until the engine is destroyed: the render side may still hold their callback.
     private var physics: [OpaquePointer] = []
     private var hrtfID: String??
+    private var hrtfWidth: Double?
+    nonisolated(unsafe) private var roomFloor: OpaquePointer?
     private var stereo = false
     /// The canceller as the document sets it, before any tracked head, or nil when the output is not 3D speakers.
     private var crosstalk: ms_crosstalk_params?
+    private var seat: Float = 0
+    private var steeredSeat: Float = 0
     private var trackedHead = ms_head_position()
     /// The room's simulator, its late reverb and the bus that runs it. One room, one network.
     private var acoustics: OpaquePointer?
@@ -81,10 +87,19 @@ public final class EngineInstance {
     private var running: (seconds: Double, base: UInt64)?
 
     /// `metallib` runs reflection rays on the GPU. An export passes nil: GPU rays finish on their own schedule, and it must repeat.
-    public init(rate: Double, limiter: Bool, metallib: URL? = nil) throws {
+    /// `appleBed` renders the scene into a 7.1.4 bed for Apple's spatial mixer (AirPods output) instead of binaural.
+    public init(rate: Double, limiter: Bool, metallib: URL? = nil, appleBed: Bool = false, headTracking: Bool = true) throws {
         self.metallib = metallib
+        self.appleBed = appleBed
         var d = ms_engine_desc()
         ms_engine_desc_default(&d)
+        if appleBed {
+            _ = ms_speaker_layout_preset(MS_SPEAKERS_7_1_4, &d.speakers)
+            var bed = d.speakers
+            var stage: OpaquePointer?
+            try check(ms_apple_spatial_create(Float(rate), &bed, 4096, headTracking ? 1 : 0, &stage), "Starting Apple's spatial mixer")
+            appleStage = stage
+        }
         d.sample_rate = Float(rate)
         d.block_frames = 256
         d.max_sources = 128
@@ -99,10 +114,15 @@ public final class EngineInstance {
         self.rate = rate
         self.limiter = limiter
         try check(ms_bus_create(engine, masterBus, &reverbBus), "Creating the reverb bus")
+        var floor: OpaquePointer?
+        try check(ms_room_floor_create(Float(rate), nil, &floor), "Creating the room floor")
+        roomFloor = floor
     }
 
     deinit {
         ms_engine_destroy(engine)
+        ms_room_floor_destroy(roomFloor)
+        ms_apple_spatial_destroy(appleStage)
         physics.forEach { ms_physics_destroy($0) }
         retired.forEach { destroyAcoustics($0.acoustics, $0.reverb) }
         if let acoustics { destroyAcoustics(acoustics, reverb) }
@@ -111,9 +131,11 @@ public final class EngineInstance {
     public func apply(_ c: EngineConfiguration) throws {
         stereo = c.render.output == .stereo
         try applyCrosstalk(c.render)
+        try applyVirtualBass(c.render)
+        try applyRoomFloor(c.render)
         earlyReflections = c.render.earlyReflections
         lateReverb = c.render.lateReverb
-        try selectHRTF(c.render.hrtfSet)
+        try selectHRTF(c.render.hrtfSet, headWidth: c.render.headWidthMetres)
         try applyAcoustics(c)
         try applySources(c)
         try applyBodies(c)
@@ -130,7 +152,55 @@ public final class EngineInstance {
         try commit()
     }
 
+    /// Interleaved stereo: the engine's binaural, or its bed through Apple's spatial mixer.
+    public func renderStereo(_ samples: inout [Float], frames: Int) {
+        guard appleBed, let stage = appleStage else {
+            ms_engine_render_interleaved(engine, &samples, UInt32(frames))
+            return
+        }
+        let channels = Int(ms_engine_output_channels(engine))
+        if bedStore.count < channels * frames { bedStore = [Float](repeating: 0, count: channels * frames) }
+        if ears.count < 2 * frames { ears = [Float](repeating: 0, count: 2 * frames) }
+        bedStore.withUnsafeMutableBufferPointer { bed in
+            ears.withUnsafeMutableBufferPointer { lr in
+                var pointers = (0..<channels).map { Optional(bed.baseAddress! + $0 * frames) }
+                ms_engine_render_speakers(engine, &pointers, UInt32(frames))
+                var reads = pointers.map { UnsafePointer($0) }
+                _ = ms_apple_spatial_process(stage, &reads, UInt32(frames), lr.baseAddress!, lr.baseAddress! + frames)
+                for n in 0..<frames {
+                    samples[2 * n] = lr[n]
+                    samples[2 * n + 1] = lr[frames + n]
+                }
+            }
+        }
+    }
+    private var bedStore: [Float] = []
+    private var ears: [Float] = []
+
     public func commit() throws { try check(ms_engine_commit(engine), "Publishing the scene") }
+
+    private func applyRoomFloor(_ render: RenderSettings) throws {
+        let db = render.output == .binaural || render.output == .appleSpatial ? render.roomFloorDB.map { min(0, max(-40, $0)) } : nil
+        if let db, db > -40 {
+            var p = ms_room_floor_params()
+            ms_room_floor_params_default(&p)
+            p.level_db = Float(db)
+            try check(ms_room_floor_set_params(roomFloor, &p), "Setting the room floor")
+            try check(ms_bus_set_processor(engine, masterBus, ms_room_floor_process, UnsafeMutableRawPointer(roomFloor)), "Connecting the room floor")
+        } else {
+            try check(ms_bus_set_processor(engine, masterBus, nil, nil), "Disconnecting the room floor")
+        }
+    }
+
+    private func applyVirtualBass(_ render: RenderSettings) throws {
+        let amount = render.output == .binaural || render.output == .appleSpatial ? 0 : min(2, max(0, render.virtualBass ?? 0))
+        guard amount > 0 else { try check(ms_engine_set_virtual_bass(engine, nil), "Turning virtual bass off"); return }
+        var p = ms_virtual_bass_params()
+        ms_virtual_bass_params_default(&p)
+        p.amount = Float(amount)
+        p.cutoff_hz = Float(render.virtualBassCutoffHz ?? 160)
+        try check(ms_engine_set_virtual_bass(engine, &p), "Turning virtual bass on")
+    }
 
     private func applyCrosstalk(_ render: RenderSettings) throws {
         guard render.output == .speakers3D else {
@@ -142,15 +212,20 @@ public final class EngineInstance {
         ms_crosstalk_params_default(&p)
         p.speaker_span_degrees = Float(render.crosstalkSettings.spanDegrees)
         p.listener_distance_m = Float(render.crosstalkSettings.distanceMetres)
-        if let crosstalk, crosstalk.speaker_span_degrees == p.speaker_span_degrees, crosstalk.listener_distance_m == p.listener_distance_m { return }
+        seat = Float(min(0.4, max(-0.4, render.crosstalkSettings.seatOffsetMetres ?? 0)))
+        if let crosstalk, crosstalk.speaker_span_degrees == p.speaker_span_degrees, crosstalk.listener_distance_m == p.listener_distance_m,
+           seat == steeredSeat { return }
         crosstalk = p
         try steer()
     }
 
     private func steer() throws {
         guard var p = crosstalk else { return }
-        var head = trackedHead
+        // The camera's reading when it has one, else the seat the listener set.
+        // z is out from the speakers' line (as a camera between them sees it), so the seat sits at the listening distance.
+        var head = trackedHead.valid != 0 ? trackedHead : (seat != 0 ? ms_head_position(x_m: seat, z_m: p.listener_distance_m, valid: 1) : ms_head_position())
         ms_crosstalk_params_follow_head(&p, &head)
+        steeredSeat = seat
         try check(ms_engine_set_crosstalk(engine, &p), "Setting crosstalk cancellation")
     }
 
@@ -321,8 +396,9 @@ public final class EngineInstance {
                             tracedT60Seconds: traced)
     }
 
-    private func selectHRTF(_ id: String?) throws {
-        if case let .some(current) = hrtfID, current == id { return }
+    private func selectHRTF(_ id: String?, headWidth: Double?) throws {
+        let width = headWidth.flatMap { (0.12...0.18).contains($0) ? $0 : nil }
+        if case let .some(current) = hrtfID, current == id, width == hrtfWidth { return }
         var h: OpaquePointer?
         if let id, let url = HRTFCatalog.url(for: id) {
             try check(ms_hrtf_load(url.path, Float(rate), &h), "Loading the HRTF set")
@@ -331,10 +407,17 @@ public final class EngineInstance {
         } else {
             try check(ms_hrtf_create_sphere(0.0875, Float(rate), &h), "Building the sphere HRTF")
         }
+        if let width {
+            var fitted: OpaquePointer?
+            try check(ms_hrtf_fit_head(h, Float(width), &fitted), "Fitting the HRTF set to the head")
+            ms_hrtf_release(h)
+            h = fitted
+        }
         // The engine keeps its own reference.
         defer { ms_hrtf_release(h) }
         try check(ms_engine_set_hrtf(engine, h), "Selecting the HRTF set")
         hrtfID = .some(id)
+        hrtfWidth = width
     }
 
     private func params(for s: SoundSource) -> ms_source_params {
@@ -644,7 +727,7 @@ public enum OfflineRender {
     static let settleTicks = 30
 
     public static func run(_ c: EngineConfiguration, _ r: RenderRequest, yield: (RenderBlock) -> Void) throws {
-        let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter)
+        let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, appleBed: c.render.output.usesAppleSpatial, headTracking: false)
         try instance.apply(c)
         try instance.publish(r.frame(r.startSeconds))
         // Early reflections build up over ticks. Settle them first, so an export has them from its first frame.
@@ -677,7 +760,7 @@ public enum OfflineRender {
                 nextStrike += 1
             }
             try instance.commit()
-            ms_engine_render_interleaved(instance.engine, &samples, UInt32(frames))
+            instance.renderStereo(&samples, frames: frames)
             done = end
             yield(RenderBlock(samples: Array(samples[0..<(frames * 2)]), framesDone: done, framesTotal: total))
         }

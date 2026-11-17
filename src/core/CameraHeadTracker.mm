@@ -5,6 +5,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Vision/Vision.h>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+#include <chrono>
+#include <thread>
 #include <atomic>
 #include <mutex>
 
@@ -160,3 +165,21 @@ void ms_head_tracker_get(const ms_head_tracker* t, ms_head_position* head) {
 }
 
 }  // extern "C"
+
+ms_status ms_head_tracker_measure(ms_head_tracker* t, float seconds, ms_head_position* head) {
+    if (!t || !head) return MS_ERR_INVALID_ARGUMENT;
+    *head = ms_head_position{};
+    const float span = seconds > 0 && std::isfinite(seconds) ? std::min(seconds, 10.0f) : 2.0f;
+    if (const ms_status started = ms_head_tracker_start(t); started != MS_OK) return started;
+    std::vector<ms_head_position> readings;
+    const auto steps = static_cast<int>(span * 20.0f);
+    readings.reserve(static_cast<std::size_t>(steps));
+    for (int i = 0; i < steps; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ms_head_position now{};
+        ms_head_tracker_get(t, &now);
+        readings.push_back(now);
+    }
+    ms_head_tracker_stop(t);
+    return ms_head_position_median(readings.data(), static_cast<uint32_t>(readings.size()), 0, head);
+}

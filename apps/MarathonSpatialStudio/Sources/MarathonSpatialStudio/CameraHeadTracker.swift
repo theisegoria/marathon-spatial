@@ -42,6 +42,20 @@ final class CameraHeadTracker {
         engine.setTrackedHead(nil)
     }
 
+    /// Measures once where the listener sits, over two seconds, then turns the camera off. Nil when no one was in view long enough,
+    /// or the camera is refused or already following.
+    func measureSeat() async -> TrackedHeadPosition? {
+        guard let tracker, timer == nil else { return nil }
+        nonisolated(unsafe) let handle = tracker
+        let result: (ms_status, ms_head_position) = await Task.detached {
+            var h = ms_head_position()
+            return (ms_head_tracker_measure(handle, 2, &h), h)
+        }.value
+        if result.0 == MS_ERR_UNSUPPORTED { isRefused = true }
+        guard result.0 == MS_OK, result.1.valid != 0 else { return nil }
+        return TrackedHeadPosition(xMetres: Double(result.1.x_m), zMetres: Double(result.1.z_m))
+    }
+
     private func poll(engine: SpatialEngine) {
         guard let tracker else { return }
         var h = ms_head_position()

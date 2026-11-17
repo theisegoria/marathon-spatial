@@ -69,12 +69,12 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     func configure(_ c: EngineConfiguration) async throws {
         try lock.withLock {
             configuration = c
-            if let instance = live, instance.limiter == c.render.limiter, instance.rate == c.sampleRate {
+            if let instance = live, instance.limiter == c.render.limiter, instance.rate == c.sampleRate, instance.appleBed == c.render.output.usesAppleSpatial {
                 try instance.apply(c)
             } else {
                 closeOutput()
                 let metallib = Bundle.main.url(forResource: "acoustic_trace", withExtension: "metallib")
-                let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, metallib: metallib)
+                let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, metallib: metallib, appleBed: c.render.output.usesAppleSpatial)
                 try instance.apply(c)
                 live = instance
             }
@@ -95,6 +95,7 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
             var o: OpaquePointer?
             try check(ms_output_create(instance.engine, nil, &o), "Opening the output device")
             output = o
+            if let stage = instance.appleStage { try check(ms_output_set_apple_spatial(o, stage), "Connecting Apple's spatial mixer") }
             try instance.start(from: seconds, base: instance.framesRendered())
             try check(ms_output_start(o), "Starting output")
         }

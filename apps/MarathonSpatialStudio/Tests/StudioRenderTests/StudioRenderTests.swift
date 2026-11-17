@@ -151,3 +151,149 @@ private func room(width: Double = 12, depth: Double = 16, height: Double = 6) ->
     let estimate = RoomAcoustics.reverb(room: p.room, materials: p.materials)
     #expect(measured.midSeconds > 0.5 * estimate.midSeconds && measured.midSeconds < 2 * estimate.midSeconds)
 }
+
+// Haptics: the converter through the Swift wrapper.
+private func bursts(left: Float, right: Float) -> [Float] {
+    var stereo = [Float](repeating: 0, count: Int(rate) * 2)
+    for n in 0..<Int(rate) where (n % 9600) < 1200 {
+        let s = Float(sin(2 * Double.pi * 1800 * Double(n) / rate)) * 0.6
+        stereo[2 * n] = left * s
+        stereo[2 * n + 1] = right * s
+    }
+    return stereo
+}
+
+@Test func soundBecomesVibrationForTwoHands() throws {
+    let take = try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: HapticSettings())
+    #expect(take.left.count == Int(rate) && take.right == take.left)
+    #expect(take.onsets == 5)
+    #expect(take.peak > 0.2 && take.peak <= 0.95)
+    #expect(abs(take.balance) < 1e-9)
+}
+
+@Test func aSoundToTheRightLeansIntoTheRightHand() throws {
+    var settings = HapticSettings()
+    let leaning = try HapticRender.convert(stereo: bursts(left: 0.2, right: 1), sampleRate: rate, settings: settings)
+    #expect(leaning.balance > 0.5)
+    settings.spread = 0
+    #expect(abs(try HapticRender.convert(stereo: bursts(left: 0.2, right: 1), sampleRate: rate, settings: settings).balance) < 1e-6)
+}
+
+@Test func hapticSettingsReachTheConverter() throws {
+    var settings = HapticSettings()
+    settings.character = .voice
+    #expect(try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: settings).peak == 0)
+    settings.character = .general
+    let full = try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: settings)
+    settings.hits = 0
+    let noHits = try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: settings)
+    #expect(noHits.onsets == 0 && noHits.peak < full.peak)
+    settings.strength = 0
+    #expect(try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: settings).peak == 0)
+}
+
+@Test func aProjectRendersToATake() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    let stereo = try await render(p, seconds: 1)
+    let take = try HapticRender.convert(stereo: stereo, sampleRate: rate, settings: HapticSettings())
+    #expect(take.seconds == 1 && take.peak > 0 && take.onsets > 0)
+}
+
+@Test func virtualBassReachesSpeakerRenders() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .stereo
+    p.render.limiter = false
+    let plain = try await render(p, seconds: 1)
+    p.render.virtualBass = 1.5
+    let bassy = try await render(p, seconds: 1)
+    #expect(plain.count == bassy.count && plain != bassy)
+    p.render.output = .binaural
+    let phones = try await render(p, seconds: 1)
+    p.render.virtualBass = nil
+    #expect(try await render(p, seconds: 1) == phones)
+}
+
+@Test func aManualSeatSteersTheCanceller() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .speakers3D
+    p.render.limiter = false
+    let centred = try await render(p, seconds: 0.5)
+    p.render.crosstalkSettings.seatOffsetMetres = 0.15
+    let aside = try await render(p, seconds: 0.5)
+    #expect(centred.count == aside.count && centred != aside)
+    p.render.crosstalkSettings.seatOffsetMetres = 0
+    #expect(try await render(p, seconds: 0.5) == centred)
+}
+
+@Test func headWidthReachesTheRender() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    let average = try await render(p, seconds: 0.5)
+    p.render.headWidthMetres = 0.17
+    let wide = try await render(p, seconds: 0.5)
+    #expect(average.count == wide.count && average != wide)
+    p.render.headWidthMetres = 0.5  // out of range: the set's own
+    #expect(try await render(p, seconds: 0.5) == average)
+}
+
+@Test func auditionSoundsComeFromTheirSide() throws {
+    let right = try HRTFAudition.render(set: nil, azimuthDegrees: 30)
+    let left = try HRTFAudition.render(set: nil, azimuthDegrees: -30)
+    func energy(_ x: [Float], channel: Int) -> Double { stride(from: channel, to: x.count, by: 2).reduce(0) { $0 + Double(x[$1]) * Double(x[$1]) } }
+    #expect(energy(right, channel: 1) > 1.5 * energy(right, channel: 0))
+    #expect(energy(left, channel: 0) > 1.5 * energy(left, channel: 1))
+    let behind = try HRTFAudition.render(set: nil, azimuthDegrees: 150)
+    #expect(behind != right && behind.count == right.count)
+}
+
+@Test func theControllerSpeakerLaneTradesBassForHarmonics() throws {
+    let tone = (0..<Int(rate)).map { Float(0.5 * sin(2 * Double.pi * 120 * Double($0) / rate)) }
+    let pad = try HapticRender.controllerSpeaker(tone, sampleRate: rate)
+    func at(_ x: [Float], _ hz: Double) -> Double {
+        var re = 0.0, im = 0.0
+        for n in (x.count / 2)..<x.count { re += Double(x[n]) * cos(2 * .pi * hz * Double(n) / rate); im += Double(x[n]) * sin(2 * .pi * hz * Double(n) / rate) }
+        return 4 * (re * re + im * im).squareRoot() / Double(x.count)
+    }
+    #expect(at(pad, 120) < 0.05 && at(pad, 360) > 0.1)
+}
+
+@Test func theRoomFloorAddsATailOnHeadphonesOnly() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .binaural
+    p.render.limiter = false
+    p.render.lateReverb = false
+    p.render.earlyReflections = false
+    let dry = try await render(p, seconds: 0.6)
+    p.render.roomFloorDB = -12
+    let floored = try await render(p, seconds: 0.6)
+    let energy = { (x: [Float]) in x.reduce(0.0) { $0 + Double($1) * Double($1) } }
+    #expect(energy(floored) > energy(dry) * 1.01 && energy(floored) < energy(dry) * 2)
+    p.render.output = .stereo
+    let stereoFloored = try await render(p, seconds: 0.6)
+    p.render.roomFloorDB = nil
+    #expect(try await render(p, seconds: 0.6) == stereoFloored)
+}
+
+@Test func airPodsOutputRendersThroughApplesMixer() async throws {
+    var p = SpatialProject.starter()
+    p.render.limiter = false
+    p.render.output = .binaural
+    let ours = try await render(p, seconds: 0.5)
+    p.render.output = .appleSpatial
+    let apple = try await render(p, seconds: 0.5)
+    #expect(apple.count == ours.count && apple != ours)
+    let energy = apple.reduce(0.0) { $0 + Double($1) * Double($1) }
+    #expect(energy > 0 && apple.allSatisfy { $0.isFinite })
+}
+
+@Test func aSeatedCancellerStillRuns() async throws {
+    var p = SpatialProject.starter()
+    p.render.output = .speakers3D
+    p.render.crosstalkSettings.seatOffsetMetres = 0.2
+    let configuration = try await ProjectCompiler.configuration(project: p, store: store(), sampleRate: rate)
+    let instance = try EngineInstance(rate: rate, limiter: false)
+    try instance.apply(configuration)
+    #expect(instance.crosstalkLatencyFrames > 0)
+}

@@ -2563,6 +2563,89 @@ std::pair<double, double> separation(const core::CrosstalkFilter& f, const ms_cr
     return {with / (2 * count), without / (2 * count)};
 }
 
+// The canceller on a measured plant: the ears' responses through the canceller and the set's own plant.
+std::pair<double, double> separationMeasured(const core::CrosstalkFilter& f, const ms_crosstalk_params& heard, const hrtf::HrtfSet& set, double low, double high) {
+    double with = 0.0, without = 0.0;
+    int count = 0;
+    for (double hz = low; hz <= high; hz *= std::pow(2.0, 1.0 / 6.0), ++count) {
+        std::complex<double> h[2][2], c[2][2], e[2][2];
+        core::crosstalkPlantMeasured(heard, set, hz, kSpeed, h);
+        for (int s = 0; s < 2; ++s)
+            for (int ch = 0; ch < 2; ++ch) c[s][ch] = tapResponse(f.impulse[s][ch], hz);
+        for (int ear = 0; ear < 2; ++ear)
+            for (int ch = 0; ch < 2; ++ch) e[ear][ch] = h[ear][0] * c[0][ch] + h[ear][1] * c[1][ch];
+        with += 10.0 * std::log10(std::norm(e[0][0]) / std::norm(e[1][0])) + 10.0 * std::log10(std::norm(e[1][1]) / std::norm(e[0][1]));
+        without += 10.0 * std::log10(std::norm(h[0][0]) / std::norm(h[1][0])) + 10.0 * std::log10(std::norm(h[1][1]) / std::norm(h[0][1]));
+    }
+    return {with / (2 * count), without / (2 * count)};
+}
+
+void testCrosstalkMeasured() {
+    gTest = "crosstalk measured";
+    ms_crosstalk_params params;
+    ms_crosstalk_params_default(&params);
+    params.speaker_span_degrees = 15.0f;
+    // The sphere set as a plant lands near the analytic sphere: the far-to-near level, 300 Hz to 3 kHz.
+    {
+        const auto* sphere = reinterpret_cast<const hrtf::HrtfSet*>(gSphere);
+        double worst = 0.0;
+        for (double hz = 300.0; hz <= 3000.0; hz *= std::pow(2.0, 1.0 / 3.0)) {
+            std::complex<double> a[2][2], m[2][2];
+            core::crosstalkPlant(params, hz, kSpeed, a);
+            core::crosstalkPlantMeasured(params, *sphere, hz, kSpeed, m);
+            const double analytic = 20.0 * std::log10(std::abs(a[1][0]) / std::abs(a[0][0]));
+            const double measured = 20.0 * std::log10(std::abs(m[1][0]) / std::abs(m[0][0]));
+            worst = std::max(worst, std::fabs(analytic - measured));
+        }
+        std::printf("  sphere set as the plant: far-to-near level within %.2f dB of the analytic sphere, 300 Hz to 3 kHz\n", worst);
+        CHECK(worst < 3.0, "sphere set plant differs from the analytic sphere by %g dB", worst);
+        // The left speaker is nearer the left ear, as the analytic plant has it.
+        std::complex<double> m[2][2];
+        core::crosstalkPlantMeasured(params, *sphere, 2000.0, kSpeed, m);
+        CHECK(std::abs(m[0][0]) > std::abs(m[1][0]) && std::abs(m[1][1]) > std::abs(m[0][1]), "each speaker is louder at its own ear");
+    }
+    // Each measured set: a canceller designed on it cancels its own plant, and better there than the sphere design does.
+    for (const auto& [name, handle] : gMeasured) {
+        const auto* set = reinterpret_cast<const hrtf::HrtfSet*>(handle);
+        const auto own = core::designCrosstalk(params, kRate, 128, kSpeed, set), sphere = core::designCrosstalk(params, kRate, 128, kSpeed);
+        CHECK(own && sphere, "%s designs", name.c_str());
+        if (!own || !sphere) continue;
+        const auto [withOwn, without] = separationMeasured(*own, params, *set, 300.0, 6000.0);
+        const auto [withSphere, unused] = separationMeasured(*sphere, params, *set, 300.0, 6000.0);
+        const auto [topOwn, topNone] = separationMeasured(*own, params, *set, 3000.0, 6000.0);
+        const auto [topSphere, topUnused] = separationMeasured(*sphere, params, *set, 3000.0, 6000.0);
+        double worstBoost = -INFINITY, outside = 0.0;
+        for (double hz = 20.0; hz <= 20000.0; hz *= std::pow(2.0, 1.0 / 12.0))
+            for (int s = 0; s < 2; ++s)
+                for (int ch = 0; ch < 2; ++ch) worstBoost = std::max(worstBoost, 20.0 * std::log10(std::abs(tapResponse(own->impulse[s][ch], hz))));
+        for (double hz : {40.0, 60.0, 15000.0, 18000.0})
+            for (int s = 0; s < 2; ++s) outside = std::max(outside, std::fabs(20.0 * std::log10(std::abs(tapResponse(own->impulse[s][s], hz)))));
+        std::printf("  %-24s far ear %5.1f dB down on its own design, %5.1f on the sphere's, %4.1f with none; 3-6 kHz %5.1f against %5.1f; "
+                    "largest gain %4.1f dB, out of band within %.2f dB\n", name.c_str(), withOwn, withSphere, without, topOwn, topSphere, worstBoost, outside);
+        CHECK(withOwn > 15.0 && withOwn - without > 8.0, "%s: %g dB with its own design against %g", name.c_str(), withOwn, without);
+        CHECK(withOwn > withSphere + 6.0 && topOwn > topSphere - 0.5, "%s: the measured design cancels its own head deeper (%g against %g; 3-6 kHz %g against %g)",
+              name.c_str(), withOwn, withSphere, topOwn, topSphere);
+        CHECK(worstBoost < params.max_boost_db + 6.5 && outside < 1.0, "%s: gain %g dB, out of band %g dB", name.c_str(), worstBoost, outside);
+    }
+    // An engine designs on its set, and a new set re-designs the canceller.
+    {
+        ms_engine_desc d;
+        ms_engine_desc_default(&d);
+        d.sample_rate = kRate;
+        ms_engine* e = nullptr;
+        OK(ms_engine_create(&d, &e));
+        if (!gMeasured.empty()) OK(ms_engine_set_hrtf(e, gMeasured[0].second));
+        OK(ms_engine_set_crosstalk(e, &params));
+        CHECK(ms_engine_crosstalk_latency_frames(e) > 0, "the engine runs the measured canceller");
+        OK(ms_engine_set_hrtf(e, gSphere));
+        CHECK(ms_engine_crosstalk_latency_frames(e) > 0, "and keeps one after a new set");
+        ms_crosstalk_params model = params;
+        model.model_plant = 1;
+        OK(ms_engine_set_crosstalk(e, &model));
+        ms_engine_destroy(e);
+    }
+}
+
 void testCrosstalk() {
     gTest = "crosstalk";
     ms_crosstalk_params params;
@@ -2665,7 +2748,8 @@ void testCrosstalk() {
     params.head_x_m = 0.05f;  // Off centre, so the filters are not symmetric.
     const std::uint32_t frames = 9600;
     const Render dry = crosstalkRender({-2, 0, -1}, nullptr, frames), wet = crosstalkRender({-2, 0, -1}, &params, frames);
-    const auto filter = core::designCrosstalk(params, kRate, 128, kSpeed);
+    // The engine designs on its HRTF set, here the sphere set.
+    const auto filter = core::designCrosstalk(params, kRate, 128, kSpeed, reinterpret_cast<const hrtf::HrtfSet*>(gSphere));
     double worst = 0.0, peak = 0.0;
     for (std::uint32_t t = 128; t < frames; ++t) {
         double out[2] = {0.0, 0.0};
@@ -2749,6 +2833,7 @@ int main(int argumentCount, char** arguments) {
     run("diffuse coherence", testDiffuseCoherence);
     run("device channels", testDeviceChannels);
     run("crosstalk", testCrosstalk);
+    run("crosstalk measured", testCrosstalkMeasured);
     run("moving source", testMovingSourceStaysClean);
     run("voice overflow", testVoiceOverflow);
     run("master gain", testMasterGain);

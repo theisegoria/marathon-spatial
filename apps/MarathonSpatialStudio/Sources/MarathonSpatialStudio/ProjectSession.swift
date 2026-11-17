@@ -3,10 +3,22 @@ import StudioKit
 import SwiftUI
 
 enum Workspace: String, CaseIterable, Identifiable {
-    case room, playground
+    case room, playground, haptics
     var id: String { rawValue }
-    var title: String { self == .room ? "Room" : "Playground" }
-    var symbol: String { self == .room ? "square.dashed" : "hammer" }
+    var title: String {
+        switch self {
+        case .room: "Room"
+        case .playground: "Playground"
+        case .haptics: "Haptics"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .room: "square.dashed"
+        case .playground: "hammer"
+        case .haptics: "gamecontroller"
+        }
+    }
 }
 
 enum EditTool: String, CaseIterable, Identifiable {
@@ -74,6 +86,7 @@ final class ProjectSession {
     var isImporting = false
     var isExporting = false
     var isEditingMaterials = false
+    var isFittingHRTF = false
     var alert: String?
 
     var hrtfSets: [HRTFSetInfo] = []

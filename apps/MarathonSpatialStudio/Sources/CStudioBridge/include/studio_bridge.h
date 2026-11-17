@@ -8,6 +8,10 @@
 
 #include "../../../../../include/marathon_spatial/marathon_spatial.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_acoustics.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_haptics.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_bass.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_room.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_apple.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_output.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_physics.h"
 

@@ -307,17 +307,20 @@ public struct ClipReference: Codable, Hashable, Sendable, Identifiable {
 }
 
 public enum OutputMode: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
-    case binaural, stereo, speakers3D
+    case binaural, stereo, speakers3D, appleSpatial
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .binaural: "Binaural (headphones)"
         case .stereo: "Stereo (speakers)"
         case .speakers3D: "3D speakers (crosstalk cancellation)"
+        case .appleSpatial: "AirPods (Apple Spatial Audio)"
         }
     }
     /// The binaural render reaches the listener: on headphones, or on two speakers through the crosstalk canceller.
-    public var isBinaural: Bool { self != .stereo }
+    public var isBinaural: Bool { self == .binaural || self == .speakers3D }
+    /// Apple's spatial mixer renders the binaural from a 7.1.4 bed of the scene, with its own HRTF and head tracking.
+    public var usesAppleSpatial: Bool { self == .appleSpatial }
 }
 
 /// Binaural sound on two speakers: where the speakers are, and whether the canceller follows the listener's head with the camera.
@@ -328,6 +331,9 @@ public struct CrosstalkSettings: Codable, Hashable, Sendable {
     public var distanceMetres = 0.5
     /// Steer the canceller after the listener's head with the front camera.
     public var headTracking = false
+    /// Where the listener sits when the camera is off: metres to the right of the speakers' centre line, within 0.4.
+    /// Absent in documents from before it existed, which take the centre.
+    public var seatOffsetMetres: Double? = nil
     public init() {}
 }
 
@@ -349,6 +355,16 @@ public struct RenderSettings: Codable, Hashable, Sendable {
         get { crosstalk ?? CrosstalkSettings() }
         set { crosstalk = newValue }
     }
+    /// On speakers: the bass they cannot play is also played as its harmonics, which the ear hears as the low note. 0 is off, up to 2.
+    /// Absent in older documents, which take off.
+    public var virtualBass: Double?
+    /// The listener's head width, ear to ear, 0.12 to 0.18 m; the set's interaural delays are fitted to it. Nil keeps the set's own.
+    public var headWidthMetres: Double?
+    /// Headphones: a quiet living-room tail under everything, in dB (-40 to 0), which brings dry sounds out of the head. Nil is off:
+    /// a project's own room usually does that job.
+    public var roomFloorDB: Double?
+    /// The cut-off below which the speakers are taken to be silent: a laptop about 160 Hz, small desk speakers about 90 Hz.
+    public var virtualBassCutoffHz: Double?
     public init() {}
 }
 
@@ -368,6 +384,8 @@ public struct SpatialProject: Codable, Hashable, Sendable {
     public var beds: [AmbisonicBed] = []
     public var render = RenderSettings()
     public var timelineSeconds = 30.0
+    /// Optional, so projects saved before the Haptics workspace still open.
+    public var haptics: HapticSettings?
 
     public init(room: Room, materials: [AcousticMaterial] = MaterialLibrary.acoustic,
                 physicalMaterials: [PhysicalMaterial] = MaterialLibrary.physical, listener: Listener) {

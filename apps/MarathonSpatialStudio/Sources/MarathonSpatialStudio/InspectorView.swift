@@ -386,9 +386,7 @@ private struct RenderInspector: View {
                 Divider()
                 Button("Save These Settings as Preset") { save() }
             }
-            Picker("Output", selection: $project.render.output) {
-                ForEach(OutputMode.allCases) { Text($0.title).tag($0) }
-            }
+            OutputChooser(selection: $project.render.output)
             Picker("HRTF set", selection: $project.render.hrtfSet) {
                 Text("Library default").tag(String?.none)
                 ForEach(session.hrtfSets) { set in
@@ -409,6 +407,16 @@ private struct RenderInspector: View {
                         Text(String(format: "%.2f m", project.render.crosstalkSettings.distanceMetres)).monospacedDigit().frame(width: 52, alignment: .trailing)
                     }
                 }
+                LabeledContent("Where I sit") {
+                    HStack {
+                        Slider(value: Binding(get: { project.render.crosstalkSettings.seatOffsetMetres ?? 0 },
+                                              set: { project.render.crosstalkSettings.seatOffsetMetres = $0 }), in: -0.4...0.4, step: 0.01)
+                        Text(seatText(project.render.crosstalkSettings.seatOffsetMetres ?? 0)).monospacedDigit().frame(width: 64, alignment: .trailing)
+                    }
+                }
+                .disabled(project.render.crosstalkSettings.headTracking)
+                .help("How far you sit to the left or right of the point between the speakers. The camera, when on, replaces this.")
+                SeatMeasureButton(project: $project, session: session)
                 Toggle("Follow where I sit with the camera", isOn: $project.render.crosstalkSettings.headTracking)
                     .disabled(!session.cameraTracker.isAvailable)
                 Text(session.cameraTracker.isRefused
@@ -417,8 +425,49 @@ private struct RenderInspector: View {
                        + "With the camera on, the effect follows you as you shift or lean in and back; no image is kept.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if project.render.output == .stereo || project.render.output == .speakers3D {
+                LabeledContent("Virtual bass") {
+                    HStack {
+                        Slider(value: Binding(get: { project.render.virtualBass ?? 0 }, set: { project.render.virtualBass = $0 }), in: 0...2, step: 0.1)
+                        Text((project.render.virtualBass ?? 0) == 0 ? "Off" : String(format: "%.1f", project.render.virtualBass ?? 0))
+                            .monospacedDigit().frame(width: 36, alignment: .trailing)
+                    }
+                }
+                Picker("Speakers", selection: Binding(get: { project.render.virtualBassCutoffHz ?? 160 }, set: { project.render.virtualBassCutoffHz = $0 })) {
+                    Text("Laptop").tag(160.0)
+                    Text("Small desk pair").tag(90.0)
+                }
+                .disabled((project.render.virtualBass ?? 0) == 0)
+                Text("Small speakers cannot play deep bass. Virtual bass adds its harmonics, which your ear hears as the missing low note.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let id = project.render.hrtfSet, let set = session.hrtfSets.first(where: { $0.id == id }) {
                 Text("\(set.detail). Licence: \(set.licence).").font(.caption).foregroundStyle(.secondary)
+            }
+            Button("Find My HRTF…", systemImage: "ear") { session.isFittingHRTF = true }
+                .disabled(!project.render.output.isBinaural || session.hrtfSets.count < 2)
+                .help("A two-minute listening test: which head lets you tell front from behind best")
+            LabeledContent("Head width") {
+                HStack {
+                    Slider(value: Binding(get: { project.render.headWidthMetres ?? 0.152 },
+                                          set: { project.render.headWidthMetres = abs($0 - 0.152) < 0.0015 ? nil : $0 }), in: 0.12...0.18, step: 0.002)
+                    Text(project.render.headWidthMetres.map { "\(Int(($0 * 100).rounded())) cm" } ?? "Average")
+                        .monospacedDigit().frame(width: 64, alignment: .trailing)
+                }
+            }
+            .disabled(!project.render.output.isBinaural)
+            .help("Ear to ear, just above the ears. A wider head hears sounds to the side arrive further apart at the two ears.")
+            if project.render.output == .binaural || project.render.output == .appleSpatial {
+                Toggle("Room floor", isOn: Binding(get: { project.render.roomFloorDB != nil }, set: { project.render.roomFloorDB = $0 ? -20 : nil }))
+                    .help("A quiet living-room tail under everything, which brings dry sounds out of your head")
+                if let db = project.render.roomFloorDB {
+                    LabeledContent("Room floor level") {
+                        HStack {
+                            Slider(value: Binding(get: { db }, set: { project.render.roomFloorDB = $0 }), in: -36...(-6), step: 1)
+                            Text("\(Int(db)) dB").monospacedDigit().frame(width: 48, alignment: .trailing)
+                        }
+                    }
+                }
             }
             Button("Import SOFA File…") { session.isImportingHRTF = true }
                 .disabled(!session.engine.status.canRender)
@@ -426,9 +475,11 @@ private struct RenderInspector: View {
                               allowedContentTypes: [UTType(filenameExtension: "sofa") ?? .data]) { result in
                     importHRTF(result)
                 }
-            Text("Turn off your headphones' own spatial audio mode: this is already binaural.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if project.render.output == .binaural {
+                Text("Turn off your headphones' own spatial audio mode: this is already binaural.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Toggle("Early reflections", isOn: $project.render.earlyReflections)
             Stepper("Drawn reflection order \(project.render.reflectionOrder)", value: $project.render.reflectionOrder, in: 1...3)
                 .disabled(!project.render.earlyReflections)
@@ -535,5 +586,97 @@ struct MaterialEditor: View {
         project.materials.append(AcousticMaterial(id: id, name: "Custom \(project.materials.count + 1)", absorption: Array(repeating: 0.1, count: AcousticMaterial.bandsHz.count),
                                                   scattering: 0.1, transmissionDB: -30, swatch: project.materials.count))
         selected = id
+    }
+}
+
+/// A seat offset as people say it: centred, or so many centimetres left or right.
+func seatText(_ metres: Double) -> String {
+    let cm = Int((abs(metres) * 100).rounded())
+    return cm == 0 ? "Centre" : "\(cm) cm \(metres < 0 ? "left" : "right")"
+}
+
+/// Measures where the listener sits with the camera, once, and keeps it as the manual seat; the camera is off again afterwards.
+private struct SeatMeasureButton: View {
+    @Binding var project: SpatialProject
+    var session: ProjectSession
+    @State private var measuring = false
+    @State private var note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button(measuring ? "Measuring, hold still" : "Measure Where I Sit", systemImage: "camera.viewfinder") {
+                measuring = true
+                note = nil
+                Task {
+                    if let seat = await session.cameraTracker.measureSeat() {
+                        project.render.crosstalkSettings.seatOffsetMetres = min(0.4, max(-0.4, seat.xMetres))
+                        note = "Measured: \(seatText(seat.xMetres)). The camera is off again."
+                    } else {
+                        note = session.cameraTracker.isRefused ? "Camera access is off for this app." : "No one was in view. Sit in front of the camera and try again."
+                    }
+                    measuring = false
+                }
+            }
+            .disabled(measuring || project.render.crosstalkSettings.headTracking || !session.cameraTracker.isAvailable)
+            .help("Looks for two seconds, keeps where you sit, then turns the camera off. Nothing watches you afterwards.")
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+/// The three ways to listen, as tiles: what you have on your desk or your head, not an engineering term.
+private struct OutputChooser: View {
+    @Binding var selection: OutputMode
+
+    private func symbol(_ m: OutputMode) -> String {
+        switch m {
+        case .binaural: "headphones"
+        case .stereo: "hifispeaker.2"
+        case .speakers3D: "hifispeaker.2.fill"
+        case .appleSpatial: "airpods.pro"
+        }
+    }
+    private func name(_ m: OutputMode) -> String {
+        switch m {
+        case .binaural: "Headphones"
+        case .stereo: "Speakers"
+        case .speakers3D: "3D Speakers"
+        case .appleSpatial: "AirPods"
+        }
+    }
+    private func explanation(_ m: OutputMode) -> String {
+        switch m {
+        case .binaural: "Full 3D sound, above and behind you, through any headphones."
+        case .stereo: "Plain left and right panning on two speakers. Works anywhere in the room."
+        case .speakers3D: "3D sound on two speakers for one listener sitting in front of them, as at a desk or a laptop."
+        case .appleSpatial: "Apple renders the 3D sound with your AirPods' head tracking and, if you set one up, your personal Spatial Audio profile."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Listen on").font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                ForEach(OutputMode.allCases) { mode in
+                    Button { selection = mode } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: symbol(mode)).font(.title2).frame(height: 26)
+                            Text(name(mode)).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .contentShape(.rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(selection == mode ? Color.accentColor : .primary)
+                    .background(selection == mode ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08), in: .rect(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selection == mode ? Color.accentColor : .clear, lineWidth: 1.5))
+                    .accessibilityLabel(name(mode))
+                    .accessibilityAddTraits(selection == mode ? .isSelected : [])
+                    .help(explanation(mode))
+                }
+            }
+            Text(explanation(selection)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
     }
 }

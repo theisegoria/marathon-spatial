@@ -19,6 +19,7 @@ struct ProjectWindow: View {
                 switch session.workspace {
                 case .room: RoomWorkspace(project: project, session: session)
                 case .playground: PlaygroundView(project: project, session: session)
+                case .haptics: HapticsWorkspace(project: project, session: session)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -59,6 +60,7 @@ struct ProjectWindow: View {
         }
         .sheet(isPresented: $session.isExporting) { ExportSheet(project: document.project, session: session) }
         .sheet(isPresented: $session.isEditingMaterials) { MaterialEditor(project: project) }
+        .sheet(isPresented: $session.isFittingHRTF) { HRTFFitSheet(project: project, sets: session.hrtfSets) }
         .alert("Marathon Spatial Studio", isPresented: Binding(get: { session.alert != nil }, set: { if !$0 { session.alert = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

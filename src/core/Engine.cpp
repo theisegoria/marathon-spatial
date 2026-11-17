@@ -1343,6 +1343,16 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
         finals[0] = master.left;
         finals[1] = master.right;
     }
+    // Virtual bass, on a finished pair only: harmonics of the band the speakers cannot play. Before the 2.1 split and the limiter.
+    if (F == 2) {
+        const bool on = e.virtualBassOn.load(std::memory_order_acquire);
+        if (on) {
+            if (!e.virtualBassRan) ms_virtual_bass_reset(e.virtualBass.get());
+            ms_virtual_bass_process(e.virtualBass.get(), finals[0], finals[1], B);
+            e.opReal += 40ull * B;
+        }
+        e.virtualBassRan = on;
+    }
     // 2.1: a third channel for the subwoofer, split from the finished pair.
     if (outCount == 3 && F == 2) {
         float* sub = finals[2] = e.subMix.data();

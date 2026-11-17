@@ -9,6 +9,7 @@
 #include "RtProbe.h"
 #include "marathon_spatial/marathon_spatial.h"
 #include "marathon_spatial/marathon_spatial_acoustics.h"
+#include "marathon_spatial/marathon_spatial_bass.h"
 #include "marathon_spatial/marathon_spatial_physics.h"
 
 namespace {
@@ -272,7 +273,134 @@ void physicsOnTheBlockClock() {
 
 }  // namespace
 
+// Virtual bass on the engine's finished pair: off by default, and when on, a low note gains its harmonics.
+void virtualBassOnTheOutput() {
+    const auto render = [](bool on) {
+        ms_engine_desc d;
+        ms_engine_desc_default(&d);
+        d.sample_rate = kRate;
+        d.limiter = 0;
+        ms_engine* e = nullptr;
+        ms_engine_create(&d, &e);
+        std::vector<float> tone(48000);
+        for (std::size_t n = 0; n < tone.size(); ++n) tone[n] = 0.25f * static_cast<float>(std::sin(2.0 * M_PI * 100.0 * double(n) / kRate));
+        ms_buffer b;
+        ms_source s;
+        ms_buffer_create(e, tone.data(), tone.size(), 1, kRate, &b);
+        ms_source_create(e, &s);
+        ms_source_params p;
+        ms_source_params_default(&p);
+        p.distance_model = MS_DISTANCE_NONE;
+        p.doppler = 0.0f;
+        ms_source_set_params(e, s, &p);
+        ms_source_set_buffer(e, s, b, 0, 0);
+        ms_source_play(e, s, 0);
+        if (on) {
+            ms_virtual_bass_params v;
+            ms_virtual_bass_params_default(&v);
+            check(ms_engine_set_virtual_bass(e, &v) == MS_OK, "virtual bass turns on");
+        }
+        ms_engine_commit(e);
+        std::vector<float> left(38400), right(38400);
+        ms_engine_render(e, left.data(), right.data(), 38400);
+        if (on) check(ms_engine_set_virtual_bass(e, nullptr) == MS_OK, "and off again");
+        ms_engine_destroy(e);
+        return left;
+    };
+    const auto at = [](const std::vector<float>& x, double hz) {
+        double re = 0, im = 0;
+        for (std::size_t n = x.size() / 2; n < x.size(); ++n) {
+            re += x[n] * std::cos(2.0 * M_PI * hz * double(n) / kRate);
+            im += x[n] * std::sin(2.0 * M_PI * hz * double(n) / kRate);
+        }
+        return 4.0 * std::sqrt(re * re + im * im) / double(x.size());
+    };
+    const std::vector<float> off = render(false), on = render(true);
+    std::printf("  virtual bass at 200 Hz: off %.5f, on %.5f; at 100 Hz: off %.5f, on %.5f\n", at(off, 200), at(on, 200), at(off, 100), at(on, 100));
+    check(at(off, 100) > 0.01, "the low note reaches the output");
+    check(at(off, 200) < at(off, 100) * 0.01, "with no second harmonic while virtual bass is off");
+    check(at(on, 200) > at(on, 100) * 0.5, "and with one at about its own level when it is on");
+    check(std::fabs(at(on, 100) / at(off, 100) - 1.0) < 0.05, "the note itself is unchanged");
+    check(ms_engine_set_virtual_bass(nullptr, nullptr) == MS_ERR_INVALID_ARGUMENT, "a null engine is refused");
+}
+
+// A one-time seat measurement: the median of the valid readings, so a few bad frames do not move it.
+void seatMeasurement() {
+    std::vector<ms_head_position> readings;
+    for (int i = 0; i < 40; ++i) readings.push_back({0.10f + 0.002f * float(i % 5), 0.25f, 1});
+    readings[3] = {0.9f, -0.4f, 1};   // one wild frame
+    readings[7] = {0.0f, 0.0f, 0};    // and lost ones
+    readings[8] = {0.0f, 0.0f, 0};
+    ms_head_position seat{};
+    check(ms_head_position_median(readings.data(), uint32_t(readings.size()), 0, &seat) == MS_OK && seat.valid, "a seat is measured");
+    check(std::fabs(seat.x_m - 0.104f) < 0.003f && std::fabs(seat.z_m - 0.25f) < 1e-6f, "at the median, not pulled by a wild frame");
+    std::vector<ms_head_position> empty(30);
+    empty[0] = {0.2f, 0.1f, 1};
+    check(ms_head_position_median(empty.data(), 30, 0, &seat) == MS_ERR_NOT_FOUND && !seat.valid, "no one in view long enough: no seat");
+    check(ms_head_position_median(nullptr, 0, 0, &seat) == MS_ERR_NOT_FOUND, "no readings: no seat");
+    check(ms_head_position_median(nullptr, 3, 0, &seat) == MS_ERR_INVALID_ARGUMENT, "null readings refused");
+    const ms_head_position two[2] = {{0.1f, 0.0f, 1}, {0.3f, 0.2f, 1}};
+    check(ms_head_position_median(two, 2, 2, &seat) == MS_OK && std::fabs(seat.x_m - 0.2f) < 1e-6f, "an even count takes the middle two");
+}
+
+// Fitting a set to a head width scales its interaural delays and nothing else.
+void headFit() {
+    ms_hrtf* sphere = nullptr;
+    ms_hrtf_create_sphere(0.0875f, kRate, &sphere);
+    ms_hrtf *wide = nullptr, *refused = nullptr;
+    check(ms_hrtf_fit_head(sphere, 0.17f, &wide) == MS_OK && wide, "a set fits a 17 cm head");
+    check(ms_hrtf_fit_head(sphere, 0.3f, &refused) == MS_ERR_INVALID_ARGUMENT && !refused, "a 30 cm head is refused");
+    // The interaural delay of a source to the right, measured from the engine's output by the cross-correlation peak.
+    const auto itd = [](ms_hrtf* set) {
+        ms_engine_desc d;
+        ms_engine_desc_default(&d);
+        d.sample_rate = kRate;
+        d.smoothing_seconds = 0.0f;
+        d.limiter = 0;
+        ms_engine* e = nullptr;
+        ms_engine_create(&d, &e);
+        ms_engine_set_hrtf(e, set);
+        std::vector<float> click(64, 0.0f);
+        click[0] = 1.0f;
+        ms_buffer b;
+        ms_source s;
+        ms_buffer_create(e, click.data(), click.size(), 1, kRate, &b);
+        ms_source_create(e, &s);
+        ms_source_params p;
+        ms_source_params_default(&p);
+        p.position = {2.0f, 0.0f, 0.0f};
+        p.distance_model = MS_DISTANCE_NONE;
+        p.doppler = 0.0f;
+        p.air_absorption = 0.0f;
+        p.near_field = 0.0f;
+        ms_source_set_params(e, s, &p);
+        ms_source_set_buffer(e, s, b, 0, 0);
+        ms_source_play(e, s, 0);
+        ms_engine_commit(e);
+        std::vector<float> l(4096), r(4096);
+        ms_engine_render(e, l.data(), r.data(), 4096);
+        ms_engine_destroy(e);
+        const auto onset = [](const std::vector<float>& x) {
+            float peak = 0.0f;
+            for (float v : x) peak = std::max(peak, std::fabs(v));
+            for (std::size_t n = 0; n < x.size(); ++n)
+                if (std::fabs(x[n]) >= 0.2f * peak) return int(n);
+            return -1;
+        };
+        const int best = onset(l) - onset(r);
+        return best;  // the left ear trails the right by this many samples
+    };
+    const int base = itd(sphere), fitted = itd(wide);
+    std::printf("  interaural delay to the right: %d samples on a 15.2 cm head, %d on a 17 cm one\n", base, fitted);
+    check(base > 15 && std::abs(fitted - base * 0.17 / 0.152) <= 2.0, "the interaural delay scales with the head");
+    ms_hrtf_release(wide);
+    ms_hrtf_release(sphere);
+}
+
 int main() {
+    headFit();
+    seatMeasurement();
+    virtualBassOnTheOutput();
     tapDelayIsTheGap();
     portalDelayIsTheGap();
     physicsOnTheBlockClock();

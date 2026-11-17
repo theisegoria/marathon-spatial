@@ -275,6 +275,29 @@ std::unique_ptr<HrtfSet> resampleSet(const HrtfSet& in, float sampleRate) {
     return set;
 }
 
+std::unique_ptr<HrtfSet> scaleHeadSet(const HrtfSet& in, float headRadius) {
+    auto set = std::make_unique<HrtfSet>();
+    set->name = in.name;
+    set->licence = in.licence;
+    set->sampleRate = in.sampleRate;
+    set->headRadius = headRadius;
+    set->distance = in.distance;
+    set->directions = in.directions;
+    set->taps = in.taps;
+    set->dirs.reset(in.directions * 3ull);
+    std::copy(in.dirs.data(), in.dirs.data() + in.directions * 3ull, set->dirs.data());
+    // The interaural delay grows with the head (Woodworth: (a / c)(theta + sin theta)). The stored onsets are measured from the set's
+    // earliest, so scaling them all scales every interaural delay and keeps the earliest at 0. The filters, the pinna, stay.
+    const float ratio = in.headRadius > 0.0f ? headRadius / in.headRadius : 1.0f;
+    set->delays.reset(in.directions * 2ull);
+    for (std::size_t i = 0; i < in.directions * 2ull; ++i) set->delays[i] = in.delays[i] * ratio;
+    set->maxDelay = in.maxDelay * ratio;
+    set->filters.reset(in.directions * 2ull * in.taps);
+    std::copy(in.filters.data(), in.filters.data() + in.directions * 2ull * in.taps, set->filters.data());
+    set->finalize();
+    return set;
+}
+
 void HrtfSet::prepareLookup() {
     grid_.reset(static_cast<std::size_t>(kGrid) * kGrid * kCandidates);
     quadrature.reset(directions);

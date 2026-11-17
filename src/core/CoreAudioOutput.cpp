@@ -33,6 +33,10 @@ struct ms_output {
     std::vector<const float*> deviceMap;
     bool running{};
     bool listening{};
+    // Apple's spatial mixer as the last stage: the speaker engine's bed becomes binaural for a stereo device. Set only while stopped.
+    ms_apple_spatial* apple{};
+    std::vector<float> appleMemory;
+    std::vector<float*> appleChannels;
     std::uint32_t maxFrames{};
     std::atomic<bool> joined{false}, wantLeave{false}, alive{true}, rateChanged{false};
     std::atomic<std::uint64_t> callbacks{0}, overruns{0};
@@ -89,19 +93,25 @@ OSStatus ioProc(AudioObjectID, const AudioTimeStamp*, const AudioBufferList*, co
         for (UInt32 b = 0; b < output->mNumberBuffers; ++b) std::memset(output->mBuffers[b].mData, 0, output->mBuffers[b].mDataByteSize);
         return noErr;
     }
-    if (o->subChannel < 0 && o->engineChannels > 2) {  // A channel per speaker, each to its own device channel.
+    float* left = o->left.data();
+    float* right = o->right.data();
+    if (o->apple) {  // The bed through Apple's spatial mixer, then on as stereo.
+        ms_engine_render_speakers(o->engine, o->appleChannels.data(), frames);
+        if (ms_apple_spatial_process(o->apple, o->appleChannels.data(), frames, left, right) != MS_OK) {
+            std::memset(left, 0, frames * sizeof(float));
+            std::memset(right, 0, frames * sizeof(float));
+        }
+    } else if (o->subChannel < 0 && o->engineChannels > 2) {  // A channel per speaker, each to its own device channel.
         ms_engine_render_speakers(o->engine, o->channels.data(), frames);
         mspatial::core::writeDeviceChannels(o->channels.data(), o->engineChannels, frames, *output);
         return noErr;
-    }
-    float* left = o->left.data();
-    float* right = o->right.data();
-    if (o->subChannel >= 0) {
+    } else if (o->subChannel >= 0) {
         ms_engine_render_2_1(o->engine, left, right, o->sub.data(), frames);
         mspatial::core::writeDeviceChannels(o->deviceMap.data(), static_cast<std::uint32_t>(o->deviceMap.size()), frames, *output);
         return noErr;
+    } else {
+        ms_engine_render(o->engine, left, right, frames);
     }
-    ms_engine_render(o->engine, left, right, frames);
     if (stride >= 2) {
         auto* out = static_cast<float*>(first.mData);
         std::memset(out, 0, first.mDataByteSize);
@@ -283,6 +293,20 @@ ms_status ms_output_create(ms_engine* engine, const char* uid, ms_output** outpu
         return MS_ERR_DEVICE;
     }
     *output = o.release();
+    return MS_OK;
+}
+
+ms_status ms_output_set_apple_spatial(ms_output* o, ms_apple_spatial* stage) {
+    if (!o) return MS_ERR_INVALID_ARGUMENT;
+    if (o->running) return MS_ERR_INVALID_ARGUMENT;
+    const std::uint32_t speakers = ms_engine_output_channels(o->engine);
+    if (stage && speakers <= 2) return MS_ERR_INVALID_ARGUMENT;
+    if (stage && o->appleChannels.size() != speakers) {
+        o->appleMemory.assign(static_cast<std::size_t>(speakers) * o->maxFrames, 0.0f);
+        o->appleChannels.clear();
+        for (std::uint32_t c = 0; c < speakers; ++c) o->appleChannels.push_back(o->appleMemory.data() + static_cast<std::size_t>(c) * o->maxFrames);
+    }
+    o->apple = stage;
     return MS_OK;
 }
 

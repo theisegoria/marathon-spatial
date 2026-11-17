@@ -1,3 +1,4 @@
+import CoreHaptics
 import Foundation
 import Testing
 @testable import StudioKit
@@ -299,5 +300,121 @@ private final class RecordingEngine: SpatialEngine, @unchecked Sendable {
             try await Exporter.export(project: .starter(), engine: UnavailableEngine(reason: "off"), store: ClipStore(directory: tempURL("s")), options: ExportOptions(), to: url) { _ in }
         }
         #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+}
+
+@Suite struct HapticsTests {
+    @Test func aProjectSavedBeforeHapticsStillOpens() throws {
+        var p = SpatialProject.starter()
+        p.haptics = nil
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as? [String: Any])
+        json.removeValue(forKey: "haptics")
+        let old = try JSONDecoder().decode(SpatialProject.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.haptics == nil)
+        var settings = HapticSettings()
+        settings.character = .explosion
+        settings.hits = 1.5
+        p.haptics = settings
+        #expect(try JSONDecoder().decode(SpatialProject.self, from: JSONEncoder().encode(p)).haptics == settings)
+    }
+
+    @Test func aTakeReportsItsShape() {
+        let take = HapticTake(sampleRate: 100, sound: [], left: [0, 0.5, 0, 0], right: [0, 0, 0, 0], onsets: 1)
+        #expect(take.seconds == 0.04)
+        #expect(take.peak == 0.5)
+        #expect(take.balance == -1)
+        #expect(HapticTake.overview([0, -0.2, 0.9, 0.1], buckets: 2) == [0.2, 0.9])
+        #expect(HapticTake.overview([], buckets: 4).isEmpty)
+        #expect(HapticCharacter.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty })
+    }
+}
+
+@Suite struct HRTFFitTests {
+    @Test func everySetPlaysFrontAndBehindInAShuffledOrder() {
+        let fit = HRTFFit(candidates: ["a", "b", "c"], seed: 7)
+        #expect(fit.trials.count == 12 && Set(fit.trials.map(\.id)) == Set(0..<12))
+        for set in ["a", "b", "c"] {
+            #expect(fit.trials.filter { $0.set == set && $0.side == .front }.count == 2)
+            #expect(fit.trials.filter { $0.set == set && $0.side == .behind }.count == 2)
+        }
+        #expect(fit.trials.map(\.set) != ["a", "a", "a", "a", "b", "b", "b", "b", "c", "c", "c", "c"])
+        #expect(HRTFFit(candidates: ["a", "b", "c"], seed: 7) == fit)
+        #expect(fit.trials.allSatisfy { ($0.side == .front) == (abs($0.azimuthDegrees) < 90) })
+    }
+
+    @Test func theSetHeardRightMostOftenWins() {
+        var fit = HRTFFit(candidates: ["sphere", "ku100", "kemar"], seed: 3)
+        #expect(fit.best == nil)
+        while let t = fit.current {
+            // Right on ku100, half right on kemar, always "front" on the sphere.
+            switch t.set {
+            case "ku100": fit.answer(t.side)
+            case "kemar": fit.answer(t.azimuthDegrees > 0 ? t.side : (t.side == .front ? .behind : .front))
+            default: fit.answer(.front)
+            }
+        }
+        #expect(fit.isFinished && fit.best == "ku100")
+        #expect(fit.scores.map(\.correct) == [4, 2, 2] && fit.scores.map(\.set) == ["ku100", "sphere", "kemar"])
+        fit.undo()
+        #expect(!fit.isFinished && fit.best == nil && fit.answeredCount == 11)
+    }
+}
+
+@Suite struct HapticPatternTests {
+    private func take(_ f: (Double) -> Double, seconds: Double = 2) -> HapticTake {
+        let rate = 3000.0
+        let s = (0..<Int(rate * seconds)).map { Float(f(Double($0) / rate)) }
+        return HapticTake(sampleRate: rate, sound: s, left: s, right: s, onsets: 0)
+    }
+
+    @Test func hitsBecomeTransientsAndTheBodyAContinuousEvent() throws {
+        // A 150 Hz buzz with a hit every half second.
+        let t = take { t in
+            let local = t.truncatingRemainder(dividingBy: 0.5)
+            return (0.15 + 0.8 * exp(-local / 0.03)) * sin(2 * .pi * 150 * t)
+        }
+        let a = HapticPattern.analyse(t)
+        #expect(a.transients.count == 4)
+        #expect(a.transients.allSatisfy { abs($0.time.truncatingRemainder(dividingBy: 0.5)) < 0.03 })
+        #expect(a.sharpness[50] > 0.4 && a.sharpness[50] < 0.75)  // 150 Hz on a 60-300 Hz scale
+        let doc = HapticPattern.ahap(t)
+        let pattern = try #require(doc["Pattern"] as? [[String: Any]])
+        let events = pattern.compactMap { $0["Event"] as? [String: Any] }
+        #expect(events.filter { $0["EventType"] as? String == "HapticContinuous" }.count == 1)
+        #expect(events.filter { $0["EventType"] as? String == "HapticTransient" }.count == 4)
+        let curves = pattern.compactMap { $0["ParameterCurve"] as? [String: Any] }
+        #expect(!curves.isEmpty && curves.allSatisfy { (($0["ParameterCurveControlPoints"] as? [Any])?.count ?? 99) <= 16 })
+        #expect(try JSONSerialization.jsonObject(with: HapticPattern.ahapData(t)) is [String: Any])
+    }
+
+    @Test func coreHapticsLoadsTheExport() throws {
+        let t = take { t in (0.2 + 0.8 * exp(-t.truncatingRemainder(dividingBy: 0.25) / 0.02)) * sin(2 * .pi * 120 * t) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).ahap")
+        try HapticPattern.ahapData(t).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pattern = try CHHapticPattern(contentsOf: url)
+        #expect(pattern.duration > 1.5)
+    }
+
+    @Test func silenceGivesAnEmptyPatternAndGapsSplitEvents() throws {
+        let silent = HapticPattern.ahap(take { _ in 0 })
+        #expect((silent["Pattern"] as? [Any])?.isEmpty == true)
+        let twoBursts = HapticPattern.ahap(take({ t in (t < 0.4 || (t > 2 && t < 2.4)) ? 0.5 * sin(2 * .pi * 100 * t) : 0 }, seconds: 3))
+        let events = (twoBursts["Pattern"] as? [[String: Any]] ?? []).compactMap { $0["Event"] as? [String: Any] }
+        #expect(events.filter { $0["EventType"] as? String == "HapticContinuous" }.count == 2)
+    }
+}
+
+@Suite struct PadStreamTests {
+    @Test func aTakeBecomesTheThreeKilohertzStream() {
+        let rate = 48000.0
+        let left = (0..<48000).map { Float(0.8 * sin(2 * Double.pi * 150 * Double($0) / rate)) }
+        let right = (0..<48000).map { Float(0.8 * sin(2 * Double.pi * 1900 * Double($0) / rate)) }
+        let s = HapticTake(sampleRate: rate, sound: [], left: left, right: right, onsets: 0).interleaved3k()
+        #expect(s.count == 6000)
+        let l = stride(from: 3000, to: 6000, by: 2).map { Double(s[$0]) }, r = stride(from: 3001, to: 6000, by: 2).map { Double(s[$0]) }
+        let rms = { (x: [Double]) in (x.reduce(0) { $0 + $1 * $1 } / Double(x.count)).squareRoot() }
+        #expect(rms(l) > 0.45 && rms(l) < 0.6)   // 150 Hz passes
+        #expect(rms(r) < 0.15)                    // 1.9 kHz, above the 3 kHz stream's band, is mostly gone
     }
 }

@@ -13,7 +13,7 @@ import PackageDescription
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let libraryRoot = URL(fileURLWithPath: "\(here)/../..").standardized.path
 // Everything but device output. StudioRender and its tests link only these, so they cannot open a device.
-let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics"]
+let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics", "marathon_spatial_haptics", "marathon_spatial_bass"]
 let spatialLibraries = renderLibraries + ["marathon_spatial_output"]
 let environment = ProcessInfo.processInfo.environment
 let buildDirectory = environment["MARATHON_SPATIAL_LIB_DIR"] ?? "\(libraryRoot)/build"
@@ -24,6 +24,12 @@ let linked = missing.isEmpty
 if !linked, environment["MARATHON_SPATIAL_REQUIRE_LINKED"] != nil {
     fatalError("Not found in \(searchDirectories): \(missing.map { "lib\($0).a" }.joined(separator: ", ")). Build the library first, see docs/BUILDING.md.")
 }
+
+// The DualSense adaptor (Tactile), when this library sits inside the Marathon repository: Studio then streams a haptic take's exact
+// vibration to the pad over Bluetooth, as the game does. Without it, Feel on Controller uses Core Haptics only.
+// Scripts/link_tactile.sh writes .tactile/ from the vendored sources.
+let tactilePath = "\(here)/.tactile"
+let tactile = FileManager.default.fileExists(atPath: "\(tactilePath)/Package.swift") && environment["MARATHON_SPATIAL_NO_TACTILE"] == nil
 
 func linkFlags(_ names: [String]) -> [String] {
     Set(names.compactMap(directory(of:))).sorted().map { "-L\($0)" } + names.map { "-l\($0)" } + ["-lc++"]
@@ -42,10 +48,11 @@ if linked {
     targets.append(.target(name: "CStudioBridge", cxxSettings: [.unsafeFlags(["-std=c++23"])]))
     targets.append(.target(name: "StudioRender", dependencies: ["StudioKit", "CStudioBridge"], swiftSettings: [.swiftLanguageMode(.v6)]))
     targets.append(.executableTarget(
-        name: "MarathonSpatialStudio", dependencies: ["StudioKit", "StudioRender", "CStudioBridge"],
-        swiftSettings: [.swiftLanguageMode(.v6), .define("MARATHON_SPATIAL_LINKED")],
+        name: "MarathonSpatialStudio",
+        dependencies: ["StudioKit", "StudioRender", "CStudioBridge"] + (tactile ? [.product(name: "Tactile", package: ".tactile")] : []),
+        swiftSettings: [.swiftLanguageMode(.v6), .define("MARATHON_SPATIAL_LINKED")] + (tactile ? [.define("MARATHON_TACTILE")] : []),
         linkerSettings: [.unsafeFlags(linkFlags(spatialLibraries)), .linkedFramework("CoreAudio"), .linkedFramework("AVFoundation"), .linkedFramework("Vision"),
-                         .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("QuartzCore")] + frameworks))
+                         .linkedFramework("CoreMedia"), .linkedFramework("CoreVideo"), .linkedFramework("QuartzCore"), .linkedFramework("CoreHaptics"), .linkedFramework("GameController")] + frameworks))
     targets.append(.testTarget(
         name: "StudioRenderTests", dependencies: ["StudioKit", "StudioRender"], swiftSettings: [.swiftLanguageMode(.v6)],
         linkerSettings: [.unsafeFlags(linkFlags(renderLibraries))] + frameworks))
@@ -61,5 +68,6 @@ let package = Package(
         .library(name: "StudioKit", targets: ["StudioKit"]),
         .executable(name: "MarathonSpatialStudio", targets: ["MarathonSpatialStudio"]),
     ],
+    dependencies: tactile ? [.package(path: tactilePath)] : [],
     targets: targets
 )

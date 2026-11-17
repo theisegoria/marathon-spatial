@@ -31,7 +31,7 @@ target_link_libraries(marathon_spatial_mysofa PUBLIC z)
 
 # The whole engine except device output: anything linking this alone cannot open an audio device.
 add_library(marathon_spatial_core STATIC
-    src/core/Api.cpp src/core/Ambisonics.cpp src/core/Dsp.cpp src/core/Engine.cpp src/core/Speakers.cpp src/core/DeviceChannels.cpp src/core/Crosstalk.cpp
+    src/core/Api.cpp src/core/Ambisonics.cpp src/core/Dsp.cpp src/core/Engine.cpp src/core/Speakers.cpp src/core/DeviceChannels.cpp src/core/Crosstalk.cpp src/core/Latency.cpp src/core/RoomFloor.cpp src/core/AppleSpatial.cpp
     src/hrtf/HrtfBuild.cpp src/hrtf/HrtfFile.cpp src/hrtf/SphereHead.cpp)
 target_compile_features(marathon_spatial_core PUBLIC cxx_std_20)
 target_include_directories(marathon_spatial_core PUBLIC include PRIVATE src)
@@ -72,6 +72,19 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_compile_definitions(marathon_spatial_core_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
     add_test(NAME marathon_spatial_core COMMAND marathon_spatial_core_tests)
     set_tests_properties(marathon_spatial_core PROPERTIES LABELS "cpu;audio" TIMEOUT 600)
+    # Apple's spatial mixer, offline; skipped where the system has none. It renders into memory and opens no device.
+    add_executable(marathon_spatial_apple_tests tests/apple_spatial_tests.cpp)
+    target_link_libraries(marathon_spatial_apple_tests PRIVATE marathon_spatial_core)
+    add_test(NAME marathon_spatial_apple COMMAND marathon_spatial_apple_tests)
+    set_tests_properties(marathon_spatial_apple PROPERTIES LABELS "cpu;audio" TIMEOUT 120 SKIP_RETURN_CODE 77)
+    add_executable(marathon_spatial_room_tests tests/room_tests.cpp)
+    target_link_libraries(marathon_spatial_room_tests PRIVATE marathon_spatial_core)
+    add_test(NAME marathon_spatial_room COMMAND marathon_spatial_room_tests)
+    set_tests_properties(marathon_spatial_room PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
+    add_executable(marathon_spatial_latency_tests tests/latency_tests.cpp)
+    target_link_libraries(marathon_spatial_latency_tests PRIVATE marathon_spatial_core)
+    add_test(NAME marathon_spatial_latency COMMAND marathon_spatial_latency_tests)
+    set_tests_properties(marathon_spatial_latency PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
     # Needs a SOFA file named by MS_TEST_SOFA. None ships with the library, so without one ctest says Skipped, not Passed.
     add_test(NAME marathon_spatial_sofa COMMAND marathon_spatial_core_tests --sofa)
     set_tests_properties(marathon_spatial_sofa PROPERTIES LABELS "cpu;audio" TIMEOUT 120 SKIP_RETURN_CODE 77)
@@ -82,6 +95,8 @@ file(GLOB marathon_spatial_parts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/
 foreach(part IN LISTS marathon_spatial_parts)
     include("${part}")
 endforeach()
+# Virtual bass is its own small library (cmake/MarathonSpatialBass.cmake); the core carries it along.
+target_link_libraries(marathon_spatial_core PUBLIC marathon_spatial_bass)
 
 add_subdirectory(src/physics)
 add_library(MarathonSpatial::physics ALIAS marathon_spatial_physics)

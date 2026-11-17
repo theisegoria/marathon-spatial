@@ -16,6 +16,7 @@
 #include "Crosstalk.hpp"
 #include "Fft.hpp"
 #include "Speakers.hpp"
+#include "marathon_spatial/marathon_spatial_bass.h"
 #include "hrtf/HrtfSet.hpp"
 
 namespace mspatial::core {
@@ -221,6 +222,9 @@ struct ms_engine {
     std::uint32_t highestSource{};
     std::vector<std::unique_ptr<mspatial::core::CrosstalkFilter>> heldCrosstalk;  // Freed when the render side retires them.
     const mspatial::core::CrosstalkFilter* currentCrosstalk{};
+    // The parameters of the canceller in use, so a new HRTF set re-designs it on the new head. Control side.
+    bool crosstalkKnown{};
+    ms_crosstalk_params crosstalkParams{};
     std::vector<std::unique_ptr<mspatial::core::SpeakerLayout>> heldLayouts;  // Freed when the render side retires them.
     const mspatial::core::SpeakerLayout* currentLayout{};
 
@@ -277,6 +281,12 @@ struct ms_engine {
     bool bass{}, bassSet{};
     float bassHz{}, bassGain{1.0f}, bassGainFrom{1.0f};
     mspatial::core::Biquad bassHigh[2][2], bassLow[2];
+    // Virtual bass on the finished pair, for speakers too small for the low band. Made with the engine; the flag is the control
+    // side's, and the render side clears the filters when it first sees it on.
+    struct VirtualBassDeleter { void operator()(ms_virtual_bass* b) const noexcept { ms_virtual_bass_destroy(b); } };
+    std::unique_ptr<ms_virtual_bass, VirtualBassDeleter> virtualBass;
+    std::atomic<bool> virtualBassOn{false};
+    bool virtualBassRan{};
     mspatial::core::Aligned<float> subMix;
     float limiterGain{1.0f};
     float airTable[2]{};   // Shelf gains in dB per metre

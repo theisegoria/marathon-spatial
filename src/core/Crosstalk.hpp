@@ -20,6 +20,11 @@
 //  - Only crosstalk inside a band, by default 200 Hz to 7 kHz, is cancelled; outside it the canceller is plain stereo by construction.
 //  - A gentle correction, at most 6 dB and smoothed over a third of an octave, flattens what the canceller leaves on the near ear.
 // The filters add 5.3 ms.
+//
+// With an HRTF set the plant is measured instead: each speaker's direction from the head, in the head's own frame, reads both ears'
+// responses from the set (the four nearest measurements, minimum-phase filters blended in frequency and their onset delays blended
+// apart, so nothing comb-filters), with the distance law and the delay from each speaker added. A canceller designed on the
+// listener's own set cancels deeper at the top of the band, where a sphere has no pinna.
 #pragma once
 #include <complex>
 #include <cstdint>
@@ -28,6 +33,7 @@
 
 #include "Common.hpp"
 
+namespace mspatial::hrtf { class HrtfSet; }
 namespace mspatial::core {
 
 inline constexpr std::uint32_t kMaxCrosstalkTaps = 4096;
@@ -42,7 +48,11 @@ struct CrosstalkFilter {
 // The plant at a frequency for the head where the parameters put it: [ear][speaker], relative to the near ear at the centre.
 void crosstalkPlant(const ms_crosstalk_params& params, double hz, double speedOfSound, std::complex<double> out[2][2]);
 
-// Designs the canceller for a rate and the engine's block size. nullptr for parameters out of range.
-std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& params, float rate, std::uint32_t blockFrames, double speedOfSound);
+// Designs the canceller for a rate and the engine's block size, on a measured plant from set when one is given at that rate, else on the
+// spherical head. nullptr for parameters out of range.
+std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& params, float rate, std::uint32_t blockFrames, double speedOfSound,
+                                                 const hrtf::HrtfSet* set = nullptr);
+// The measured plant at a frequency, normalised as crosstalkPlant is, for tests.
+void crosstalkPlantMeasured(const ms_crosstalk_params& params, const hrtf::HrtfSet& set, double hz, double speedOfSound, std::complex<double> out[2][2]);
 
 }  // namespace mspatial::core

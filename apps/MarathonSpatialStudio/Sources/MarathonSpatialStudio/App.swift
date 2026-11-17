@@ -79,6 +79,7 @@ struct StudioCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(session == nil)
             Button("Edit Materials…") { session?.isEditingMaterials = true }
+            Button("Find My HRTF…") { session?.isFittingHRTF = true }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(session == nil)
             Divider()
@@ -98,6 +99,7 @@ struct StudioCommands: Commands {
         CommandGroup(after: .toolbar) {
             Button("Room") { session?.workspace = .room }.keyboardShortcut("1", modifiers: [.command, .option])
             Button("Playground") { session?.workspace = .playground }.keyboardShortcut("2", modifiers: [.command, .option])
+            Button("Haptics") { session?.workspace = .haptics }.keyboardShortcut("3", modifiers: [.command, .option])
             Toggle("Reflection Paths", isOn: Binding(get: { session?.showReflections ?? true },
                                                      set: { session?.showReflections = $0 }))
                 .keyboardShortcut("p", modifiers: [.command, .shift])
