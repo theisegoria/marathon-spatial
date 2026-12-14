@@ -51,13 +51,15 @@ Every object in the plan is a separate VoiceOver element with move actions, and 
 
 ## Building
 
-    cmake -S ../.. -B ../../build -DCMAKE_BUILD_TYPE=Release && cmake --build ../../build
+    cmake -S ../.. -B ../../build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0 && cmake --build ../../build
     Scripts/bundle.sh
     swift test
 
 The package finds the library's static libraries through `../../build`, or in `MARATHON_SPATIAL_LIB_DIR`. Without them a plain `swift build`
 still works, but playback, strikes and export stay off and the window says so. `bundle.sh` refuses that case. SwiftPM caches manifest results,
 so after changing where the libraries are pass `--manifest-cache none` once.
+
+The deployment target matches the package's macOS 27.0, so the linker does not warn that the archives were built for a newer system.
 
 `bundle.sh` assembles `build/Marathon Spatial Studio.app`, with the HRTF sets, the Metal ray tracing library and the licence files any copy
 of the app must carry. Use that bundle: the document type is declared in its `Info.plist`, so a bare `swift run` cannot save documents.

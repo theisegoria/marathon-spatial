@@ -136,6 +136,7 @@ ModalSynth::ModalSynth(const ModalSynthSettings& s):impl_(std::make_unique<Impl>
     if(s.maximumModels<1||s.maximumModels>ModalSynthSettings::MaximumModels)bad("maximum models must be in 1.."+std::to_string(ModalSynthSettings::MaximumModels));
     if(s.maximumBlockFrames<1||s.maximumBlockFrames>ModalSynthSettings::MaximumBlockFrames)bad("maximum block frames must be in 1.."+std::to_string(ModalSynthSettings::MaximumBlockFrames));
     if(!std::isfinite(s.cullAmplitude)||s.cullAmplitude<0)bad("cull amplitude must be finite and non-negative");
+    if(!std::isfinite(s.maximumStrikeRms)||s.maximumStrikeRms<0)bad("invalid strike RMS limit");
     if(!std::isfinite(s.outputGain)||!(s.outputGain>0)||s.outputGain>1e6)bad("output gain must be finite in (0, 1e6]");
     auto& m=*impl_;m.s=s;m.capacity=(s.maximumModesPerVoice+Lanes-1)/Lanes*Lanes;
     m.models=std::make_unique<PreparedModel[]>(s.maximumModels);
@@ -213,6 +214,17 @@ ModalExciteResult ModalSynth::excite(const ModalExcitation& e){
     const std::uint32_t limit=std::min(candidates,m.s.maximumModesPerVoice);
     double incoming=0;for(std::uint32_t i=0;i<limit;++i)incoming+=m.candidateOutput[m.order[i]]*m.candidateOutput[m.order[i]]/2;
 
+    // The solver impulse includes rigid translation. Projecting all of it
+    // into the flexible modes of a light body can dominate a whole mix.
+    // Apply one smooth, monotone gain to the selected spectral envelope.
+    // No sample clipping, per-mode retuning or change to the physical load.
+    if(m.s.maximumStrikeRms>0.){
+        const double gain=m.s.maximumStrikeRms/std::hypot(m.s.maximumStrikeRms,std::sqrt(incoming));
+        for(std::uint32_t i=0;i<candidates;++i){
+            const auto k=m.order[i];m.candidateAmplitude[k]*=gain;m.candidateOutput[k]*=gain;
+        }
+        incoming*=gain*gain;
+    }
     const std::uint32_t v=m.acquire(e.instance,e.model,incoming,e.perceptualWeight,result);
     if(v==m.s.maximumVoices)return result;
     result.voice=v;

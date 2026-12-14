@@ -42,7 +42,8 @@ let package = Package(
             publicHeadersPath: "include/CMarathonSpatialOutput",
             cxxSettings: [.headerSearchPath("include")],
             linkerSettings: [.linkedFramework("CoreAudio"), .linkedFramework("AVFoundation"), .linkedFramework("Vision"), .linkedFramework("CoreMedia"),
-                             .linkedFramework("CoreVideo"), .linkedFramework("QuartzCore")]),
+                             .linkedFramework("CoreVideo"), .linkedFramework("QuartzCore"),
+                             .linkedFramework("CoreGraphics")]),  // CameraHeadTracker.mm: CGRectGetMidX
         .target(
             name: "MarathonSpatial",
             dependencies: ["CMarathonSpatial", "CMarathonSpatialOutput"],

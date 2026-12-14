@@ -19,7 +19,9 @@ struct ProjectDocument: FileDocument {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        try ProjectPackage.write(project, store: .shared)
+        let wrapper = try ProjectPackage.write(project, store: .shared)
+        Task { @MainActor in SaveCues.shared.documentWritten() }
+        return wrapper
     }
 }
 
@@ -28,8 +30,14 @@ struct MarathonSpatialStudioApp: App {
     var body: some Scene {
         DocumentGroup(newDocument: ProjectDocument()) { file in
             ProjectWindow(document: file.$document, isNewDocument: file.fileURL == nil)
+                .onAppear { SaveCues.shared.start() }
         }
         .defaultSize(width: 1280, height: 820)
+        // Never larger than the screen it opens on: a 1440x900 display has about 1440x875 below the menu bar.
+        .defaultWindowPlacement { _, context in
+            let visible = context.defaultDisplay.visibleRect
+            return WindowPlacement(size: CGSize(width: min(1280, visible.width - 40), height: min(820, visible.height - 40)))
+        }
         .commands { StudioCommands() }
 
         Settings { PreferencesView() }
@@ -37,20 +45,48 @@ struct MarathonSpatialStudioApp: App {
 }
 
 struct PreferencesView: View {
+    var body: some View {
+        TabView {
+            Tab("General", systemImage: "gearshape") { GeneralSettings() }
+            Tab("Sounds", systemImage: "speaker.wave.2") { SoundSettings() }
+        }
+        .frame(width: 460)
+        .tint(Theme.accent)
+    }
+}
+
+private struct GeneralSettings: View {
     @AppStorage("reflectionPathLimit") private var pathLimit = 64
     @AppStorage("meterRefreshHz") private var meterHz = 30.0
 
     var body: some View {
         Form {
-            Stepper("Reflection paths drawn: \(pathLimit)", value: $pathLimit, in: 8...256, step: 8)
-            Picker("Meter refresh", selection: $meterHz) {
-                Text("15 per second").tag(15.0)
-                Text("30 per second").tag(30.0)
-                Text("60 per second").tag(60.0)
+            Section("Room plan") {
+                Stepper(value: $pathLimit, in: 8...256, step: 8) {
+                    LabeledContent("Reflection paths drawn", value: pathLimit.formatted())
+                }
+                .help("How many mirror-image paths the plan draws. They are a picture; the render traces its own.")
+            }
+            Section("Meters") {
+                Picker("Refresh", selection: $meterHz) {
+                    Text("15 per second").tag(15.0)
+                    Text("30 per second").tag(30.0)
+                    Text("60 per second").tag(60.0)
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 380)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct SoundSettings: View {
+    var body: some View {
+        Form { SoundSettingsSection() }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -91,6 +127,8 @@ struct StudioCommands: Commands {
             Button("Find My HRTF…") { session?.isFittingHRTF = true }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(session == nil)
+            Button("Calibrate Speakers…") { session?.isCalibratingSpeakers = true }
+                .disabled(session == nil || !SpeakerCalibrationAvailability.isAvailable)
             Divider()
             ForEach(Array(EditTool.allCases.enumerated()), id: \.element) { index, tool in
                 Button(tool.title) { session?.tool = tool }

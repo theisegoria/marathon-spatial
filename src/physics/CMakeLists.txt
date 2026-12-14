@@ -8,7 +8,7 @@ if(NOT PROJECT_NAME)
 endif()
 get_filename_component(_mspatial_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 add_library(marathon_spatial_physics STATIC
-    AudioAsset.cpp Contact.cpp Fracture.cpp Materials.cpp ModalAnalysis.cpp ModalAnalytic.cpp ModalSynthesis.cpp
+    AudioAsset.cpp Contact.cpp Fracture.cpp MaterialVoice.cpp Materials.cpp ModalAnalysis.cpp ModalAnalytic.cpp ModalSynthesis.cpp
     PhysicsCApi.cpp SampleLayers.cpp Stream.cpp)
 target_include_directories(marathon_spatial_physics PUBLIC "${_mspatial_root}/include")
 target_compile_features(marathon_spatial_physics PUBLIC cxx_std_23)
@@ -26,4 +26,10 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_link_libraries(marathon_spatial_physics_capi_test PRIVATE marathon_spatial_physics)
     add_test(NAME marathon_spatial_physics_capi COMMAND marathon_spatial_physics_capi_test)
     set_tests_properties(marathon_spatial_physics_capi PROPERTIES TIMEOUT 60 LABELS "cpu;audio")
+    # Material DSP: recordings shaped by the physics that caused them (MaterialVoice.hpp).
+    add_executable(marathon_spatial_material_dsp_tests "${_mspatial_root}/tests/physics/material_dsp_tests.cpp")
+    target_link_libraries(marathon_spatial_material_dsp_tests PRIVATE marathon_spatial_physics)
+    target_compile_options(marathon_spatial_material_dsp_tests PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
+    add_test(NAME marathon_spatial_material_dsp COMMAND marathon_spatial_material_dsp_tests)
+    set_tests_properties(marathon_spatial_material_dsp PROPERTIES TIMEOUT 300 LABELS "cpu;audio")
 endif()

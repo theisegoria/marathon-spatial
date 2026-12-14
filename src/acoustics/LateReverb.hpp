@@ -99,9 +99,12 @@ private:
     void renderRoom(std::uint32_t index, const float* input, std::uint32_t offset, std::uint32_t frames, float* left, float* right);
     // The binaural band split of one signal: per crossover, a low-pass and a high-pass of two Butterworth stages each.
     struct Section {float z1 = 0.f, z2 = 0.f;};
-    struct Split {std::array<std::array<Section, 4>, kCoherenceBands - 1> stages{};};
+    // The crossover tree's bands, each low band then taken through the allpass of every later crossover (a Linkwitz-Riley low plus
+    // high is that allpass), so all bands leave with the same phase and their sum stays flat where neighbouring bands overlap.
+    static constexpr std::uint32_t kCompensations = (kCoherenceBands - 2) * (kCoherenceBands - 1) / 2;
+    struct Split {std::array<std::array<Section, 4>, kCoherenceBands - 1> stages{}; std::array<Section, kCompensations> allpass{};};
     void binaural(std::uint32_t room, float* left, float* right, std::uint32_t frames);
-    std::array<Biquad, kCoherenceBands - 1> splitLow_{}, splitHigh_{};
+    std::array<Biquad, kCoherenceBands - 1> splitLow_{}, splitHigh_{}, splitAllpass_{};
     std::vector<std::array<Split, 2>> splits_;
     std::array<std::atomic<float>, kCoherenceBands> coherence_{};
     std::atomic<bool> binaural_{false};

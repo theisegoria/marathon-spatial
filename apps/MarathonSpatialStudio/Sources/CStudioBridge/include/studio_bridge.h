@@ -19,6 +19,11 @@
 #include "../../../../../include/marathon_spatial/marathon_spatial_output.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_physics.h"
 #include "../../../../../include/marathon_spatial/marathon_spatial_hrtf_catalogue.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_speaker_cal.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_haptic_mix.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_contact_haptics.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_precursor.h"
+#include "../../../../../include/marathon_spatial/marathon_spatial_radio.h"
 
 #if defined(__cplusplus)
 extern "C" {

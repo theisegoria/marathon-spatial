@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
-"""Rebuild data/hrtf/ from the pinned upstream archives. Explicit maintenance only; builds never download.
+"""Rebuild data/hrtf/ from the pinned upstream archives, or cook the HRTF selection bank. Explicit maintenance only; builds never
+download.
 
     python3 -I tools/vendor_hrtf.py --cache DIR --cook PATH_TO_marathon_spatial_hrtf_cook [--fetch]
+    python3 -I tools/vendor_hrtf.py --bank OUT --cache DIR --cook PATH_TO_marathon_spatial_hrtf_cook
+                                    [--catalogue PATH_TO_marathon_spatial_hrtf_catalogue] [--fetch]
 
+The bank (data/hrtf/bank.tsv) is every SADIE II subject the Apache-2.0 record covers. It is cooked on demand into OUT, one .mshrtf per
+head plus bank.mshcat (the catalogue a "Find My HRTF" test shortlists from) and LICENSE-SADIE-II.txt; nothing of it is committed.
+To ship it, OUT is data/hrtf/bank: the game finds that directory beside the bundled packs (its resources copy data/hrtf whole), and
+Studio's bundle.sh takes its packs. A player's own bank is `hrtf_bank` beside the game's settings. The packs are about 85 MB; the
+library's .gitattributes stores them and bank.mshcat through Git LFS wherever they are committed.
 Every archive is pinned by URL and SHA-256. Licences were read from the primary sources named in data/hrtf/PROVENANCE.md.
 Nothing here accepts a licence that needs an account or a click.
 """
@@ -32,6 +40,9 @@ SETS = [
      "sha256": "8f0b198245e872458313492879af77d0d3ef937eaedb141a9adbe1e69c26dbda",
      "member": "H3_HRIR_SOFA/H3_48K_24bit_256tap_FIR_SOFA.sofa", "name": "SADIE II H3 human subject", "licence": "Apache-2.0, University of York"},
 ]
+# The record's own licence file (plain Apache-2.0 text), read 28 Nov 2026; it travels with the cooked bank.
+SADIE_LICENCE = {"archive": "LICENSE.txt", "url": ZENODO + "LICENSE.txt?download=1",
+                 "sha256": "49bbe9114e49214df2ccc324cb3ac8d1d1aa1c3a0947f94c286765e86647b32e"}
 MIT = {"out": "mit_kemar", "archive": "mit_kemar_full.zip", "url": "https://sound.media.mit.edu/resources/KEMAR/full.zip",
        "sha256": "3fb533f7af95a6c07944f31a2a1d9dca0c77ab525a44865fc508009efb692ef6",
        "name": "MIT KEMAR normal pinna", "licence": "MIT Media Lab 1994, free with citation"}
@@ -94,13 +105,54 @@ def mit_raw(archive, destination):
     return count
 
 
+def read_bank():
+    """The bank's manifest: one head per line, tab separated, '#' lines ignored."""
+    columns = ["id", "archive", "member", "sha256", "md5", "directions", "name", "licence"]
+    heads = []
+    for line in (ROOT / "data" / "hrtf" / "bank.tsv").read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != len(columns):
+            raise SystemExit(f"bank.tsv: {len(fields)} fields in {line!r}")
+        heads.append(dict(zip(columns, fields)))
+    return heads
+
+
+def cook_bank(args):
+    """Cooks every head of the bank into args.bank, verifying each archive, then writes the catalogue."""
+    args.bank.mkdir(parents=True, exist_ok=True)
+    packs = []
+    for head in read_bank():
+        entry = {"archive": head["archive"], "url": ZENODO + head["archive"] + "?download=1", "sha256": head["sha256"]}
+        archive = fetch(entry, args.cache, args.fetch)
+        target = args.bank / (head["id"] + ".mshrtf")
+        with zipfile.ZipFile(archive) as z:
+            sofa = args.cache / Path(head["member"]).name
+            sofa.write_bytes(z.read(head["member"]))
+        subprocess.run([args.cook, "--sofa", sofa, "--out", target, "--name", head["name"], "--licence", head["licence"]], check=True)
+        sofa.unlink()
+        packs.append(target)
+        print(target.name, sha256(target))
+    licence = fetch(SADIE_LICENCE, args.cache, args.fetch)
+    (args.bank / "LICENSE-SADIE-II.txt").write_bytes(licence.read_bytes())
+    if args.catalogue:
+        subprocess.run([args.catalogue, "--out", args.bank / "bank.mshcat", *packs], check=True)
+        print("bank.mshcat", len(packs), "heads")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--cook", type=Path, required=True)
     parser.add_argument("--fetch", action="store_true")
+    parser.add_argument("--bank", type=Path, help="cook the selection bank into this directory instead of rebuilding data/hrtf")
+    parser.add_argument("--catalogue", type=Path, help="marathon_spatial_hrtf_catalogue, to write the bank's catalogue")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
+    if args.bank:
+        cook_bank(args)
+        return
     OUT.mkdir(parents=True, exist_ok=True)
     for entry in SETS:
         archive = fetch(entry, args.cache, args.fetch)

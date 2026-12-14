@@ -70,32 +70,32 @@ import Testing
 
     @Test func oldProjectsWithoutHitEditsStillOpen() throws {
         let old = #"{"character":"weapon","strength":1.2,"lowEnd":1,"buzz":0.5,"hits":2,"spread":1.6}"#
-        let settings = try JSONDecoder().decode(HapticSettings.self, from: Data(old.utf8))
+        let settings = try JSONDecoder().decode(HapticFeelSettings.self, from: Data(old.utf8))
         #expect(settings.character == .weapon && settings.strength == 1.2 && settings.hits == 2)
         #expect(settings.hitEdits.isEmpty)
         // A partial file falls back to the defaults.
-        let partial = try JSONDecoder().decode(HapticSettings.self, from: Data(#"{"buzz":0.3}"#.utf8))
+        let partial = try JSONDecoder().decode(HapticFeelSettings.self, from: Data(#"{"buzz":0.3}"#.utf8))
         #expect(partial.buzz == 0.3 && partial.strength == 1 && partial.character == .general)
         // Unedited settings leave the key out, so files do not change until a hit is edited.
-        let encoded = String(decoding: try JSONEncoder().encode(HapticSettings()), as: UTF8.self)
+        let encoded = String(decoding: try JSONEncoder().encode(HapticFeelSettings()), as: UTF8.self)
         #expect(!encoded.contains("hitEdits"))
     }
 
     @Test func hitEditsRoundTrip() throws {
-        var settings = HapticSettings()
+        var settings = HapticFeelSettings()
         settings.hitEdits.remove(at: 0.5)
         settings.hitEdits.add(HapticHit(time: 0.25, intensity: 0.7, sharpness: 0.2), found: found)
         settings.hitEdits.update(HapticHit(time: 1.0, intensity: 0.3, sharpness: 0.8), found: true)
-        let back = try JSONDecoder().decode(HapticSettings.self, from: JSONEncoder().encode(settings))
+        let back = try JSONDecoder().decode(HapticFeelSettings.self, from: JSONEncoder().encode(settings))
         #expect(back == settings)
-        #expect(back.conversion == HapticSettings())  // hit edits do not change the conversion
+        #expect(back.conversion == HapticFeelSettings())  // hit edits do not change the conversion
     }
 
     @Test func exportCarriesTheEditedHits() throws {
         let t = take()
         let detected = HapticPattern.analyse(t).transients
         try #require(detected.count == 4)
-        var settings = HapticSettings()
+        var settings = HapticFeelSettings()
         settings.hitEdits.remove(at: detected[1].time)
         settings.hitEdits.add(HapticHit(time: 0.75, intensity: 0.42, sharpness: 0.6), found: detected)
         settings.hitEdits.update(HapticHit(time: detected[0].time, intensity: 0.33, sharpness: 0.1), found: true)

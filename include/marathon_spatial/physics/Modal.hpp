@@ -176,6 +176,9 @@ struct ModalSynthSettings {
     // under which a mode is culled; 0 disables culling.
     double cullAmplitude{1e-6};
     double outputGain{1};
+    // Optional presentation headroom per strike. The linear synthesizer remains
+    // available at zero. This gain is applied before ringing and spatialization.
+    double maximumStrikeRms{};
 };
 using ModalModelHandle=std::uint32_t;
 struct ModalExcitation {

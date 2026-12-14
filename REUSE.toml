@@ -49,6 +49,23 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2018 University of York"
 SPDX-License-Identifier = "Apache-2.0"
 
+# The selection bank (data/hrtf/PROVENANCE.md, "Selection bank"): the 18 human subjects of SADIE II cooked by
+# tools/vendor_hrtf.py --bank, their catalogue (features computed from those heads) and the record's own licence text.
+# Named one pattern at a time: any other file in bank/ (a head from another database, a .sofa a listener dropped in) has no
+# licence here and stops the release gate.
+[[annotations]]
+path = ["data/hrtf/bank/sadie2_h*.mshrtf", "data/hrtf/bank/bank.mshcat", "data/hrtf/bank/LICENSE-SADIE-II.txt"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2018 University of York"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The bank's manifest: which archive and member each head is cooked from, with their published hashes.
+[[annotations]]
+path = ["data/hrtf/bank.tsv"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 The Marathon Spatial Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Cooked from the MIT KEMAR measurements. The citation in NOTICE must stay with the data.
 [[annotations]]
 path = ["data/hrtf/mit_kemar.mshrtf"]

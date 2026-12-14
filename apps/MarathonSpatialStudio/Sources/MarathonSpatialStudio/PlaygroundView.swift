@@ -11,46 +11,21 @@ struct PlaygroundView: View {
     var body: some View {
         @Bindable var session = session
         VStack(spacing: 0) {
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 16) {
-                    control("Impulse") {
-                        Slider(value: Binding(get: { log10(session.strikeImpulseNs) }, set: { session.strikeImpulseNs = pow(10, $0) }), in: -3...1)
-                            .accessibilityLabel("Strike impulse")
-                            .accessibilityValue("\(session.strikeImpulseNs, format: .number.precision(.significantDigits(2))) newton seconds")
+            GlassEffectContainer(spacing: Theme.Space.one) {
+                // One row when it fits, two when the window is narrow, so the playground never forces the window wider.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.two) { impulse; mallet; press; addBody }
+                    VStack(alignment: .leading, spacing: Theme.Space.one) {
+                        HStack(spacing: Theme.Space.two) { impulse; mallet }
+                        HStack(spacing: Theme.Space.two) { press; Spacer(minLength: 0); addBody }
                     }
-                    Text("\(session.strikeImpulseNs, format: .number.precision(.significantDigits(2))) N s")
-                        .font(.caption.monospacedDigit())
-                        .frame(width: 66, alignment: .leading)
-                        .accessibilityHidden(true)
-                    control("Mallet") {
-                        Slider(value: Binding(get: { -log10(session.strikeContactSeconds) },
-                                              set: { session.strikeContactSeconds = pow(10, -$0) }),
-                               in: -log10(Strike.contactRange.upperBound)...(-log10(Strike.contactRange.lowerBound)))
-                            .accessibilityLabel("Mallet hardness")
-                            .accessibilityValue("\(session.strikeContactSeconds * 1000, format: .number.precision(.significantDigits(2))) millisecond contact")
-                    }
-                    Text("\(session.strikeContactSeconds * 1000, format: .number.precision(.significantDigits(2))) ms contact")
-                        .font(.caption.monospacedDigit())
-                        .frame(width: 96, alignment: .leading)
-                        .accessibilityHidden(true)
-                    control("Press") {
-                        Slider(value: $session.scrapeForceN, in: 0.5...50)
-                            .accessibilityLabel("Scrape pressure")
-                            .accessibilityValue("\(Int(session.scrapeForceN)) newtons")
-                    }
-                    Menu("Add Body", systemImage: "plus") {
-                        ForEach(bodyPresets, id: \.0) { name, material, size in
-                            Button(name) { add(name: name, material: material, size: size) }
-                        }
-                    }
-                    .fixedSize()
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .glassPanel(cornerRadius: 16)
+                .padding(.horizontal, Theme.Space.two)
+                .padding(.vertical, Theme.Space.one)
+                .glassPanel(cornerRadius: Theme.Radius.panel)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(10)
+            .padding(Theme.Space.oneHalf)
 
             if project.bodies.isEmpty {
                 ContentUnavailableView {
@@ -89,6 +64,54 @@ struct PlaygroundView: View {
             session.togglePlayback()
             return .handled
         }
+    }
+
+    private var impulse: some View {
+        @Bindable var session = session
+        return HStack(spacing: Theme.Space.half) {
+            control("Impulse") {
+                Slider(value: Binding(get: { log10(session.strikeImpulseNs) }, set: { session.strikeImpulseNs = pow(10, $0) }), in: -3...1)
+                    .accessibilityLabel("Strike impulse")
+                    .accessibilityValue("\(session.strikeImpulseNs, format: .number.precision(.significantDigits(2))) newton seconds")
+            }
+            Text("\(session.strikeImpulseNs, format: .number.precision(.significantDigits(2))) N s")
+                .font(.caption.monospacedDigit())
+                .frame(width: 66, alignment: .leading)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var mallet: some View {
+        HStack(spacing: Theme.Space.half) {
+            control("Mallet") {
+                Slider(value: Binding(get: { -log10(session.strikeContactSeconds) }, set: { session.strikeContactSeconds = pow(10, -$0) }),
+                       in: -log10(Strike.contactRange.upperBound)...(-log10(Strike.contactRange.lowerBound)))
+                    .accessibilityLabel("Mallet hardness")
+                    .accessibilityValue("\(session.strikeContactSeconds * 1000, format: .number.precision(.significantDigits(2))) millisecond contact")
+            }
+            Text("\(session.strikeContactSeconds * 1000, format: .number.precision(.significantDigits(2))) ms contact")
+                .font(.caption.monospacedDigit())
+                .frame(width: 96, alignment: .leading)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var press: some View {
+        @Bindable var session = session
+        return control("Press") {
+            Slider(value: $session.scrapeForceN, in: 0.5...50)
+                .accessibilityLabel("Scrape pressure")
+                .accessibilityValue("\(Int(session.scrapeForceN)) newtons")
+        }
+    }
+
+    private var addBody: some View {
+        Menu("Add Body", systemImage: "plus") {
+            ForEach(bodyPresets, id: \.0) { name, material, size in
+                Button(name) { add(name: name, material: material, size: size) }
+            }
+        }
+        .fixedSize()
     }
 
     /// A caption that keeps its width beside a slider that gives way when the window narrows.

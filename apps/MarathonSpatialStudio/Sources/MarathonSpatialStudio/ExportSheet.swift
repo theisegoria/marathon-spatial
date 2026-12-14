@@ -96,9 +96,11 @@ struct ExportSheet: View {
                     Task { @MainActor in fraction = f }
                 }
                 result = r
+                session.sounds.play(.exportComplete)
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
+                session.sounds.play(.error)
             }
             fraction = nil
         }

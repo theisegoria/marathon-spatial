@@ -93,7 +93,7 @@ public extension Room {
     }
 
     /// Air volume in cubic metres, blocks excluded. Overlapping blocks are subtracted twice.
-    public var volume: Double {
+    var volume: Double {
         let gross = abs(Polygon2.signedArea(outline)) * height
         return max(0, gross - blocks.reduce(0) { $0 + $1.size.x * $1.size.y * $1.size.z })
     }

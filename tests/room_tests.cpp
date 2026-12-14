@@ -1,7 +1,9 @@
 // Room floor tests: decay, level, coherence between the ears, and silence.
 #include "marathon_spatial/marathon_spatial_room.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
@@ -25,7 +27,9 @@ void impulse(const ms_room_floor_params& p, std::vector<float>& l, std::vector<f
     l.assign(n, 0.0f);
     r.assign(n, 0.0f);
     l[0] = r[0] = 1.0f;
-    for (std::size_t at = 0; at < n; at += 512) ms_room_floor_process(room, l.data() + at, r.data() + at, 512, at);
+    // The last block is short: 96000 frames is not a whole number of 512s, and a full one would run off both vectors.
+    for (std::size_t at = 0; at < n; at += 512)
+        ms_room_floor_process(room, l.data() + at, r.data() + at, std::uint32_t(std::min<std::size_t>(512, n - at)), at);
     l[0] -= 1.0f;
     r[0] -= 1.0f;
     ms_room_floor_destroy(room);

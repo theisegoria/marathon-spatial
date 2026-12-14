@@ -160,7 +160,7 @@ void fitAirShelves(ms_engine& e) {
 
 extern "C" {
 
-const char* ms_version_string(void) { return "0.1.0"; }
+const char* ms_version_string(void) { return "0.3.0"; }  // Kept equal to project() VERSION: tests/core checks it.
 
 const char* ms_status_string(ms_status status) {
     switch (status) {

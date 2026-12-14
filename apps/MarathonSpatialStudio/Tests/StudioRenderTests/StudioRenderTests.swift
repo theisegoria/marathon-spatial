@@ -165,7 +165,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
 }
 
 @Test func soundBecomesVibrationForTwoHands() throws {
-    let take = try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: HapticSettings())
+    let take = try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: HapticFeelSettings())
     #expect(take.left.count == Int(rate) && take.right == take.left)
     #expect(take.onsets == 5)
     #expect(take.peak > 0.2 && take.peak <= 0.95)
@@ -173,7 +173,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
 }
 
 @Test func aSoundToTheRightLeansIntoTheRightHand() throws {
-    var settings = HapticSettings()
+    var settings = HapticFeelSettings()
     let leaning = try HapticRender.convert(stereo: bursts(left: 0.2, right: 1), sampleRate: rate, settings: settings)
     #expect(leaning.balance > 0.5)
     settings.spread = 0
@@ -181,7 +181,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
 }
 
 @Test func hapticSettingsReachTheConverter() throws {
-    var settings = HapticSettings()
+    var settings = HapticFeelSettings()
     settings.character = .voice
     #expect(try HapticRender.convert(stereo: bursts(left: 1, right: 1), sampleRate: rate, settings: settings).peak == 0)
     settings.character = .general
@@ -197,7 +197,7 @@ private func bursts(left: Float, right: Float) -> [Float] {
     var p = SpatialProject.starter()
     p.render.output = .binaural
     let stereo = try await render(p, seconds: 1)
-    let take = try HapticRender.convert(stereo: stereo, sampleRate: rate, settings: HapticSettings())
+    let take = try HapticRender.convert(stereo: stereo, sampleRate: rate, settings: HapticFeelSettings())
     #expect(take.seconds == 1 && take.peak > 0 && take.onsets > 0)
 }
 

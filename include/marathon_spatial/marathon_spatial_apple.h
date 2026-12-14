@@ -25,6 +25,25 @@ void ms_apple_spatial_destroy(ms_apple_spatial* stage);
 ms_status ms_apple_spatial_process(ms_apple_spatial* stage, const float* const* channels, uint32_t frames, float* left, float* right);
 /* Nonzero once the mixer reports it is using the listener's personalised HRTF. Any thread. */
 int ms_apple_spatial_personalized(const ms_apple_spatial* stage);
+
+/* What the mixer itself reports it was set to, read back from it, so a host can prove there is one spatialiser and one head tracker:
+   headphone output through the output-type algorithm, the bed as an ambience bed, the mixer's own reverb off (the engine renders the
+   room), Apple's head tracking as asked (kAudioUnitProperty_SpatialMixerEnableHeadTracking; it needs the
+   com.apple.developer.coremotion.head-pose entitlement to follow the AirPods), and the personalised-HRTF mode (Auto; the profile needs
+   com.apple.developer.spatial-audio.profile-access). The host must not also rotate the bed by its own head tracking: Apple's tracking
+   is applied on top of the mixer's head yaw, pitch and roll, which stay at 0. Any thread. */
+typedef struct ms_apple_spatial_state {
+    uint32_t headphones;          /* kSpatialMixerOutputType_Headphones */
+    uint32_t use_output_type;     /* kSpatializationAlgorithm_UseOutputType on the bed's input */
+    uint32_t ambience_bed;        /* kSpatialMixerSourceMode_AmbienceBed on the bed's input */
+    uint32_t internal_reverb;     /* the mixer's own reverb; 0 here */
+    uint32_t head_tracking;       /* Apple's head tracking, as the mixer reports it */
+    uint32_t personalized_mode;   /* 0 off, 1 on, 2 automatic */
+    uint32_t personalized_in_use; /* as ms_apple_spatial_personalized */
+    uint32_t head_rotation_zero;  /* the mixer's head yaw, pitch and roll parameters are all 0 */
+    float latency_seconds;        /* the mixer's own processing latency (kAudioUnitProperty_Latency); 0 when it reports none */
+} ms_apple_spatial_state;
+ms_status ms_apple_spatial_get_state(const ms_apple_spatial* stage, ms_apple_spatial_state* state);
 #ifdef __cplusplus
 }
 #endif

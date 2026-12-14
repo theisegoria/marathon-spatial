@@ -1,0 +1,5 @@
+# The HRTF selection bank (data/hrtf/bank: 18 SADIE II heads cooked by tools/vendor_hrtf.py --bank, about 85 MB) is stored
+# through Git LFS. The four packs directly under data/hrtf stay plain files: each is well under GitHub's limits, and they have
+# been plain since the first release.
+data/hrtf/bank/*.mshrtf filter=lfs diff=lfs merge=lfs -text
+data/hrtf/bank/bank.mshcat filter=lfs diff=lfs merge=lfs -text

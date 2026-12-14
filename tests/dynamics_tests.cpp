@@ -183,7 +183,8 @@ int main() {
                 if (at == onAt) ms_dynamics_set_params(d, &p);
                 if (at == offAt) ms_dynamics_set_params(d, nullptr);
                 float* ch[2] = {l.data() + at, r.data() + at};
-                ms_dynamics_process(d, ch, 2, 256);
+                // The last block is short: three seconds is not a whole number of 256s, and a full one would run off both vectors.
+                ms_dynamics_process(d, ch, 2, std::uint32_t(std::min<std::size_t>(256, n - at)));
             }
             const std::size_t window = std::size_t(period) * ((240 + period - 1) / period);
             const double steady = rmsDb(l, 24000, 24000 + window);

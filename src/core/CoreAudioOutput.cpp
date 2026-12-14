@@ -182,6 +182,8 @@ ms_status ms_output_default_sample_rate(float* sampleRate) {
     return MS_OK;
 }
 
+}  // extern "C"
+
 namespace {
 // The device's preferred output channel layout, or empty.
 std::vector<unsigned char> preferredLayout(AudioObjectID device) {
@@ -202,6 +204,8 @@ bool stereoSub(AudioObjectID device, std::uint32_t channels, std::uint32_t& left
                                                       left, right, sub);
 }
 }  // namespace
+
+extern "C" {
 
 ms_status ms_output_device_sub_channel(const char* uid, int32_t* channel) {
     if (!channel) return MS_ERR_INVALID_ARGUMENT;

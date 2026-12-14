@@ -61,6 +61,8 @@ public final class EngineInstance {
     public let rate: Double
     public let limiter: Bool
     public let appleBed: Bool
+    /// The decoder and ambisonic order the engine was built with; changing either builds a new engine.
+    public let advanced: AdvancedRenderSettings
     nonisolated(unsafe) public private(set) var appleStage: OpaquePointer?
     private var sources: [UUID: SourceSlot] = [:]
     private var bodies: [UUID: BodySlot] = [:]
@@ -92,6 +94,8 @@ public final class EngineInstance {
     private var stereo = false
     /// The canceller as the document sets it, before any tracked head, or nil when the output is not 3D speakers.
     private var crosstalk: ms_crosstalk_params?
+    /// The speaker calibration last handed to the engine, nil when none is on.
+    private var speakerCalibration: SpeakerCalibration?
     private var seat: Float = 0
     private var steeredSeat: Float = 0
     private var trackedHead = ms_head_position()
@@ -111,9 +115,11 @@ public final class EngineInstance {
 
     /// `metallib` runs reflection rays on the GPU. An export passes nil: GPU rays finish on their own schedule, and it must repeat.
     /// `appleBed` renders the scene into a 7.1.4 bed for Apple's spatial mixer (AirPods output) instead of binaural.
-    public init(rate: Double, limiter: Bool, metallib: URL? = nil, appleBed: Bool = false, headTracking: Bool = true) throws {
+    public init(rate: Double, limiter: Bool, metallib: URL? = nil, appleBed: Bool = false, headTracking: Bool = true,
+                advanced: AdvancedRenderSettings = AdvancedRenderSettings()) throws {
         self.metallib = metallib
         self.appleBed = appleBed
+        self.advanced = advanced
         var d = ms_engine_desc()
         ms_engine_desc_default(&d)
         if appleBed {
@@ -129,7 +135,8 @@ public final class EngineInstance {
         d.max_hrtf_voices = 32
         d.max_beds = 8
         d.max_buffers = 256
-        d.ambisonic_order = 3
+        d.ambisonic_order = UInt32(min(7, max(1, advanced.ambisonicOrder)))
+        d.binaural_decoder = UInt32(advanced.decoder.rawValue)
         d.limiter = limiter ? 1 : 0
         var e: OpaquePointer?
         try check(ms_engine_create(&d, &e), "Creating the engine")
@@ -155,6 +162,11 @@ public final class EngineInstance {
         virtualizer = created
     }
 
+    /// Whether this engine can take the configuration as it is; otherwise a new one must be built.
+    public func canApply(_ c: EngineConfiguration) -> Bool {
+        limiter == c.render.limiter && rate == c.sampleRate && appleBed == c.render.output.usesAppleSpatial && advanced == c.render.advancedSettings
+    }
+
     deinit {
         ms_engine_destroy(engine)
         studio_master_chain_destroy(masterChain)
@@ -169,6 +181,7 @@ public final class EngineInstance {
 
     public func apply(_ c: EngineConfiguration) throws {
         stereo = c.render.output == .stereo
+        try applySpeakerCalibration(c.render)
         try applyCrosstalk(c.render)
         try applyVirtualBass(c.render)
         try applyMasterChain(c.render, headTracked: c.headTracked)
@@ -348,6 +361,26 @@ public final class EngineInstance {
         p.amount = Float(amount)
         p.cutoff_hz = Float(render.virtualBassCutoffHz ?? 160)
         try check(ms_engine_set_virtual_bass(engine, &p), "Turning virtual bass on")
+    }
+
+    /// The listener's measured speakers: each one's correction on Speakers and 3D Speakers, and the canceller's model of them on 3D
+    /// Speakers. Nothing measured, or headphones, leaves both off (bit-identical output).
+    private func applySpeakerCalibration(_ render: RenderSettings) throws {
+        let wanted = render.speakerCalibration.flatMap { $0.applies(to: render.output) ? $0 : nil }
+        guard wanted != speakerCalibration else { return }
+        speakerCalibration = wanted
+        if appleBed { return }
+        if let wanted {
+            var correction = SpeakerCalibrator.correction(wanted)
+            try check(ms_engine_set_speaker_correction(engine, &correction), "Setting the speaker correction")
+        } else {
+            try check(ms_engine_set_speaker_correction(engine, nil), "Turning the speaker correction off")
+        }
+        if render.output == .speakers3D, let wanted, var plant = SpeakerCalibrator.plant(wanted) {
+            try check(ms_engine_set_crosstalk_speakers(engine, &plant), "Giving the canceller the measured speakers")
+        } else {
+            try check(ms_engine_set_crosstalk_speakers(engine, nil), "Giving the canceller ideal speakers")
+        }
     }
 
     private func applyCrosstalk(_ render: RenderSettings) throws {
@@ -961,7 +994,8 @@ public enum OfflineRender {
 
     @discardableResult
     static func render(_ c: EngineConfiguration, _ r: RenderRequest, yield: (RenderBlock) -> Void) throws -> EngineInstance {
-        let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, appleBed: c.render.output.usesAppleSpatial, headTracking: false)
+        let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, appleBed: c.render.output.usesAppleSpatial, headTracking: false,
+                                          advanced: c.render.advancedSettings)
         try instance.apply(c)
         try instance.publish(r.frame(r.startSeconds))
         // Early reflections build up over ticks. Settle them first, so an export has them from its first frame.

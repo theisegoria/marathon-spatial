@@ -393,7 +393,57 @@ public struct RenderSettings: Codable, Hashable, Sendable {
         get { outputProcessing ?? OutputProcessing() }
         set { outputProcessing = newValue }
     }
+    /// Speakers and 3D Speakers: the measured correction of the listener's own pair (and subwoofer). Absent in older documents and
+    /// until a calibration is applied.
+    public var speakerCalibration: SpeakerCalibration?
+    /// How the ambisonic mix (beds, reverb tails) is decoded to the ears, and its order. Absent in older documents: the library's own.
+    public var advanced: AdvancedRenderSettings?
+    public var advancedSettings: AdvancedRenderSettings {
+        get { advanced ?? AdvancedRenderSettings() }
+        set { advanced = newValue.isDefault ? nil : newValue }
+    }
     public init() {}
+}
+
+/// The library's binaural decoders for the ambisonic mix. Direct sources are unaffected.
+public enum BinauralDecoderChoice: Int, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+    case libraryDefault = 0, leastSquares = 1, magnitudeLeastSquares = 2, magnitudeLeastSquaresCovariance = 3
+    public var id: Int { rawValue }
+    public var title: String {
+        switch self {
+        case .libraryDefault: "Library default"
+        case .leastSquares: "Least squares"
+        case .magnitudeLeastSquares: "Magnitude least squares"
+        case .magnitudeLeastSquaresCovariance: "MagLS with diffuse coherence"
+        }
+    }
+    public var summary: String {
+        switch self {
+        case .libraryDefault: "The library's choice, magnitude least squares: beds stay directional."
+        case .leastSquares: "A complex fit at every frequency: dull and inside the head at low orders. For comparison."
+        case .magnitudeLeastSquares: "Exact below about 2 kHz, magnitude only above it, where timing matters less to the ear."
+        case .magnitudeLeastSquaresCovariance: "As magnitude least squares, then a diffuse field gets the set's own spread between the ears."
+        }
+    }
+}
+
+/// Engine choices that change how it is built. Every field decodes when absent.
+public struct AdvancedRenderSettings: Codable, Hashable, Sendable {
+    public var decoder = BinauralDecoderChoice.libraryDefault
+    /// The shared ambisonic mix's order, 1 to 7. Higher is sharper and costs more.
+    public var ambisonicOrder = 3
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey { case decoder, ambisonicOrder }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AdvancedRenderSettings()
+        self.decoder = (try? c.decodeIfPresent(BinauralDecoderChoice.self, forKey: .decoder)) ?? d.decoder
+        ambisonicOrder = min(7, max(1, try c.decodeIfPresent(Int.self, forKey: .ambisonicOrder) ?? d.ambisonicOrder))
+    }
+
+    public var isDefault: Bool { self == AdvancedRenderSettings() }
 }
 
 /// The engine's output dynamics, as a game's audio menu offers them.
@@ -470,7 +520,7 @@ public struct SpatialProject: Codable, Hashable, Sendable {
     public var render = RenderSettings()
     public var timelineSeconds = 30.0
     /// Optional, so projects saved before the Haptics workspace still open.
-    public var haptics: HapticSettings?
+    public var haptics: HapticFeelSettings?
 
     public init(room: Room, materials: [AcousticMaterial] = MaterialLibrary.acoustic,
                 physicalMaterials: [PhysicalMaterial] = MaterialLibrary.physical, listener: Listener) {

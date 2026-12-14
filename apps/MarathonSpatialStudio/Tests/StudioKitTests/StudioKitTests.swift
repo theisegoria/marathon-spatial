@@ -311,7 +311,7 @@ private final class RecordingEngine: SpatialEngine, @unchecked Sendable {
         json.removeValue(forKey: "haptics")
         let old = try JSONDecoder().decode(SpatialProject.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(old.haptics == nil)
-        var settings = HapticSettings()
+        var settings = HapticFeelSettings()
         settings.character = .explosion
         settings.hits = 1.5
         p.haptics = settings

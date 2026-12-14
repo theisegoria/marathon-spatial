@@ -112,7 +112,7 @@ import Testing
     #expect(!on(r).contains(.headphoneEQ) && !on(r).contains(.roomFloor))
 
     r.output = .speakers3D
-    #expect(kinds(r) == [.sources, .spatial, .quietListening, .virtualBass, .dynamics, .limiter, .device])
+    #expect(kinds(r) == [.sources, .spatial, .quietListening, .virtualBass, .speakerCorrection, .dynamics, .limiter, .device])
     #expect(SignalChain.stages(for: r, sourceCount: 2)[1].title == "HRTF + Canceller")
     #expect(!on(r).contains(.virtualBass))
     r.virtualBass = 1

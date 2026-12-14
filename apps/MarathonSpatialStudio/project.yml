@@ -1,0 +1,132 @@
+# XcodeGen spec for MarathonSpatialStudio.xcodeproj (checked in). Regenerate with Scripts/generate_xcodeproj.sh, which links
+# the DualSense adaptor first when a vendored copy is present (project.tactile.yml), then runs xcodegen.
+#
+# The app target compiles Sources/MarathonSpatialStudio and links the Swift package in this folder (StudioKit, StudioRender,
+# CStudioBridge) and the Marathon Spatial static libraries, which the library's own CMake project builds into ../../build
+# (docs/BUILDING.md; MARATHON_SPATIAL_LIB_DIR overrides it). A build phase refuses to go on without them, so an Xcode build is
+# never the silent variant. Debug and Release sign to run locally, so the project builds without a team.
+name: MarathonSpatialStudio
+include:
+  - path: project.tactile.yml
+    enable: ${STUDIO_TACTILE_SPEC}
+options:
+  bundleIdPrefix: org.marathonspatial
+  deploymentTarget:
+    macOS: '27.0'
+  xcodeVersion: '27.2'
+  createIntermediateGroups: true
+  postGenCommand: python3 Scripts/configure-icon-project.py
+packages:
+  Studio:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    MACOSX_DEPLOYMENT_TARGET: '27.0'
+    ARCHS: arm64
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: '-'
+    DEVELOPMENT_TEAM: ''
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Debug:
+      ENABLE_HARDENED_RUNTIME: NO
+    Release:
+      ENABLE_HARDENED_RUNTIME: YES
+      SWIFT_COMPILATION_MODE: wholemodule
+targets:
+  MarathonSpatialStudio:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MarathonSpatialStudio
+      - path: Support/AppIcon.icon
+        type: file
+        buildPhase: resources
+      # Interface cues (AppSounds): Sounds/<cue>.caf; a cue without a file stays silent.
+      - path: Resources/Sounds
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: Studio
+        product: StudioKit
+      - package: Studio
+        product: StudioRender
+      - package: Studio
+        product: CStudioBridge
+      - sdk: Accelerate.framework
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreAudio.framework
+      - sdk: CoreHaptics.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: GameController.framework
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: Vision.framework
+    settings:
+      base:
+        PRODUCT_NAME: Marathon Spatial Studio
+        EXECUTABLE_NAME: MarathonSpatialStudio      # Support/Info.plist names it, as Scripts/bundle.sh builds it
+        PRODUCT_BUNDLE_IDENTIFIER: org.marathonspatial.studio
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Support/Info.plist
+        ENABLE_USER_SCRIPT_SANDBOXING: NO          # the phases below read the library's build tree and data
+        MARATHON_SPATIAL_LIB_DIR: $(SRCROOT)/../../build
+        STUDIO_TACTILE_CONDITION: ''                # project.tactile.yml sets STUDIO_TACTILE
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) MARATHON_SPATIAL_LINKED $(STUDIO_TACTILE_CONDITION)
+        LIBRARY_SEARCH_PATHS: $(inherited) $(MARATHON_SPATIAL_LIB_DIR) $(MARATHON_SPATIAL_LIB_DIR)/lib $(MARATHON_SPATIAL_LIB_DIR)/src/physics
+        OTHER_LDFLAGS: >-
+          $(inherited) -lmarathon_spatial_core -lmarathon_spatial_mysofa -lmarathon_spatial_physics
+          -lmarathon_spatial_acoustics -lmarathon_spatial_haptics -lmarathon_spatial_bass -lmarathon_spatial_loudness
+          -lmarathon_spatial_haptic_mix -lmarathon_spatial_contact_haptics -lmarathon_spatial_precursor
+          -lmarathon_spatial_radio -lmarathon_spatial_output -lc++ -lz
+    preBuildScripts:
+      - name: Require the Marathon Spatial libraries
+        basedOnDependencyAnalysis: false
+        script: |
+          missing=""
+          for l in core mysofa physics acoustics haptics bass loudness haptic_mix contact_haptics precursor radio output; do
+            found=""
+            for d in "$MARATHON_SPATIAL_LIB_DIR" "$MARATHON_SPATIAL_LIB_DIR/lib" "$MARATHON_SPATIAL_LIB_DIR/src/physics"; do
+              [ -f "$d/libmarathon_spatial_$l.a" ] && found=1
+            done
+            [ -n "$found" ] || missing="$missing libmarathon_spatial_$l.a"
+          done
+          if [ -n "$missing" ]; then
+            echo "error: Not found in $MARATHON_SPATIAL_LIB_DIR:$missing. Build the library first (docs/BUILDING.md):"
+            echo "error:   cmake -S ../.. -B ../../build -G Ninja && cmake --build ../../build"
+            exit 1
+          fi
+    postCompileScripts:
+      - name: Copy HRTF packs, licences and the acoustic tracer
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          lib="$SRCROOT/../.."
+          mkdir -p "$dest/HRTF"
+          cp "$lib"/data/hrtf/*.mshrtf "$dest/HRTF/" 2>/dev/null || echo "note: no HRTF packs in data/hrtf; the app will offer the analytic sphere"
+          cp "$lib"/data/hrtf/bank/*.mshrtf "$dest/HRTF/" 2>/dev/null || true
+          cp "$lib/LICENSE" "$lib/NOTICE" "$lib/THIRD_PARTY_NOTICES.md" "$dest/"
+          cp "$lib/third_party/libmysofa/LICENSE" "$dest/LICENSE.libmysofa"
+          rm -rf "$dest/LICENSES" && cp -R "$lib/LICENSES" "$dest/LICENSES"
+          metallib="$(find "$MARATHON_SPATIAL_LIB_DIR" -name acoustic_trace.metallib -print -quit 2>/dev/null || true)"
+          if [ -n "$metallib" ]; then cp "$metallib" "$dest/acoustic_trace.metallib"; else echo "note: no acoustic_trace.metallib; reflections are traced on the CPU"; fi
+schemes:
+  MarathonSpatialStudio:
+    build:
+      targets:
+        MarathonSpatialStudio: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - package: Studio/StudioKitTests
+        - package: Studio/StudioAppTests
+        - package: Studio/StudioRenderTests
+    archive:
+      config: Release

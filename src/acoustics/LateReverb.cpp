@@ -103,6 +103,8 @@ void LateReverbNetwork::prepare(const LateReverbConfig& config) {
         const float a0 = 1.f + alpha;
         splitLow_[k] = {(1.f - cw) / 2.f / a0, (1.f - cw) / a0, (1.f - cw) / 2.f / a0, -2.f * cw / a0, (1.f - alpha) / a0};
         splitHigh_[k] = {(1.f + cw) / 2.f / a0, -(1.f + cw) / a0, (1.f + cw) / 2.f / a0, -2.f * cw / a0, (1.f - alpha) / a0};
+        // Low squared plus high squared of these sections is exactly this second-order allpass (same frequency, same Q).
+        splitAllpass_[k] = {(1.f - alpha) / a0, -2.f * cw / a0, 1.f, -2.f * cw / a0, (1.f - alpha) / a0};
     }
 
     std::size_t memory = 0;
@@ -299,10 +301,12 @@ void LateReverbNetwork::binaural(std::uint32_t index, float* left, float* right,
         const float* gains[2] = {a, b};
         for (std::uint32_t c = 0; c < 2; ++c) {
             float rest = input[c], sum = 0.f;
+            std::uint32_t compensation = 0;
             for (std::uint32_t k = 0; k + 1 < kCoherenceBands; ++k) {
                 auto& st = split[c].stages[k];
-                const float low = section(splitLow_[k], st[1], section(splitLow_[k], st[0], rest));
+                float low = section(splitLow_[k], st[1], section(splitLow_[k], st[0], rest));
                 rest = section(splitHigh_[k], st[3], section(splitHigh_[k], st[2], rest));
+                for (std::uint32_t j = k + 1; j + 1 < kCoherenceBands; ++j) low = section(splitAllpass_[j], split[c].allpass[compensation++], low);
                 sum += gains[c][k] * low;
             }
             shaped[c] = sum + gains[c][kCoherenceBands - 1] * rest;

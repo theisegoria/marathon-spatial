@@ -6,14 +6,20 @@ struct ProjectWindow: View {
     @Binding var document: ProjectDocument
     /// A project that has never been saved: the first one opens the Listening Setup Assistant by itself.
     var isNewDocument = false
-    @State private var session = ProjectSession()
+    @State private var session: ProjectSession
     @AppStorage("listeningSetupShown") private var listeningSetupShown = false
     @State private var openHRTFFitAfterSetup = false
     @State private var showInspector = true
     @AppStorage("reflectionPathLimit") private var pathLimit = 64
-    @AppStorage("compareHintDismissed") private var compareHintDismissed = false
 
     private var project: Binding<SpatialProject> { $document.project }
+
+    /// `session` is for tests and previews, which pass one on a silent engine; a window makes its own.
+    init(document: Binding<ProjectDocument>, isNewDocument: Bool = false, session: ProjectSession? = nil) {
+        _document = document
+        self.isNewDocument = isNewDocument
+        _session = State(initialValue: session ?? ProjectSession())
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -28,17 +34,7 @@ struct ProjectWindow: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                // GlassEffectContainer takes all the height it is offered: left alone, it squeezes the room plan to nothing.
-                VStack(spacing: 8) {
-                    if !compareHintDismissed, session.canCompare, !isSceneEmpty {
-                        CompareHint { withAnimation(.smooth) { compareHintDismissed = true } }
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    SignalChainStrip(project: document.project, session: session)
-                    TransportBar(project: project, session: session)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(10)
+                ProjectBottomBar(project: project, session: session, showHint: session.canCompare && !isSceneEmpty)
             }
             .overlay {
                 if session.workspace == .room, isSceneEmpty {
@@ -55,10 +51,10 @@ struct ProjectWindow: View {
             }
         }
         .inspector(isPresented: $showInspector) {
-            InspectorView(project: project, session: session)
-                .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+            InspectorColumn(project: project, session: session)
         }
         .toolbar { toolbar }
+        .tint(Theme.accent)
         .onChange(of: session.revealInspector) { _, anchor in
             if anchor != nil { showInspector = true }
         }
@@ -101,6 +97,10 @@ struct ProjectWindow: View {
             }
         }
         .sheet(isPresented: $session.isFittingHRTF) { HRTFFitSheet(project: project, sets: session.hrtfSets) }
+        // A listening test is a measurement: no interface sound while it is open.
+        .onChange(of: session.isFittingHRTF) { _, open in session.holdSounds(.measurement, open) }
+        .sheet(isPresented: $session.isBrowsingHRTF) { HRTFLibrarySheet(render: $document.project.render, session: session) }
+        .sheet(isPresented: $session.isCalibratingSpeakers) { SpeakerCalibrationSheet(render: $document.project.render, session: session) }
         .alert("Marathon Spatial Studio", isPresented: Binding(get: { session.alert != nil }, set: { if !$0 { session.alert = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -148,6 +148,20 @@ struct ProjectWindow: View {
         default: return
         }
         session.selection = .room
+    }
+}
+
+/// The inspector as the window's trailing column.
+struct InspectorColumn: View {
+    @Binding var project: SpatialProject
+    var session: ProjectSession
+
+    var body: some View {
+        InspectorView(project: $project, session: session)
+            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+            // The inspector scrolls, but its form's ideal height is all of its rows (about 2000 pt). AppKit keeps a hosted
+            // column's ideal height above the window's own size, so without this the window opened 2069 pt tall.
+            .frame(minHeight: 0, idealHeight: InspectorView.idealHeight, maxHeight: .infinity)
     }
 }
 
@@ -307,51 +321,84 @@ private struct ClipRow: View {
     }
 }
 
+/// Under the canvas: the one-time A/B hint, the output chain and the transport, as sibling glass panels in one container.
+struct ProjectBottomBar: View {
+    @Binding var project: SpatialProject
+    var session: ProjectSession
+    var showHint: Bool
+    @AppStorage("compareHintDismissed") private var hintDismissed = false
+    static let minimumWidth: CGFloat = 440
+
+    var body: some View {
+        // A GlassEffectContainer takes all the height it is offered: left alone, it squeezes the room plan to nothing.
+        GlassEffectContainer(spacing: Theme.Space.one) {
+            VStack(spacing: Theme.Space.one) {
+                if showHint, !hintDismissed {
+                    CompareHint { withAnimation(Theme.Motion.standard) { hintDismissed = true } }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                SignalChainStrip(project: project, session: session)
+                TransportBar(project: $project, session: session)
+            }
+            // Its height is fixed to what it needs at the width it gets; below the transport's own width the hint's text would
+            // wrap a word to a line and ask for some 1800 pt.
+            .frame(minWidth: ProjectBottomBar.minimumWidth)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(Theme.Space.oneHalf)
+    }
+}
+
+/// Play, return and record, the playhead over the timeline, and the output meters: one glass panel, plain controls on it.
 struct TransportBar: View {
     @Binding var project: SpatialProject
     var session: ProjectSession
 
     var body: some View {
         @Bindable var session = session
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 12) {
-                HStack(spacing: 4) {
-                    Button("Return to Start", systemImage: "backward.end.fill") { session.seek(to: 0) }
-                        .labelStyle(.iconOnly)
-                    Button(session.isPlaying ? "Stop" : "Play", systemImage: session.isPlaying ? "stop.fill" : "play.fill") {
-                        session.togglePlayback()
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(!session.engine.status.canPlay)
-                    Toggle("Record strikes", systemImage: "record.circle", isOn: $session.isRecordingStrikes)
-                        .toggleStyle(.button)
-                        .labelStyle(.iconOnly)
-                        .tint(.red)
-                        .help("Record strikes onto the timeline while playing")
+        HStack(spacing: Theme.Space.oneHalf) {
+            HStack(spacing: Theme.Space.half) {
+                Button("Return to Start", systemImage: "backward.end.fill") { session.seek(to: 0) }
+                    .help("Return to start (⌥⌘←)")
+                Button(session.isPlaying ? "Stop" : "Play", systemImage: session.isPlaying ? "stop.fill" : "play.fill") {
+                    session.togglePlayback()
                 }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-
-                Text(timecode(session.playhead))
-                    .font(.body.monospacedDigit())
-                    .frame(width: 70, alignment: .trailing)
-                    .accessibilityLabel("Playhead")
-                    .accessibilityValue("\(Int(session.playhead)) seconds")
-
-                TimelineScrubber(project: $project, session: session)
-
-                Text(timecode(project.timelineSeconds))
-                    .font(.body.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-
-                OutputMeters(meters: session.meters)
-                    .frame(width: 180)
+                .font(.title2)
+                .foregroundStyle(session.engine.status.canPlay ? Theme.accent : Color.secondary)
+                .disabled(!session.engine.status.canPlay)
+                .help(session.isPlaying ? "Stop (Space)" : "Play (Space)")
+                .contentTransition(.symbolEffect(.replace))
+                Toggle("Record strikes", systemImage: "record.circle", isOn: $session.isRecordingStrikes)
+                    .toggleStyle(.button)
+                    .foregroundStyle(session.isRecordingStrikes ? Color.red : Color.secondary)
+                    .help("Record strikes onto the timeline while playing (⇧⌘R)")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .glassPanel(cornerRadius: 22)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .font(.title3)
+            .frame(minHeight: 28)
+
+            Text(timecode(session.playhead))
+                .font(.body.monospacedDigit())
+                .frame(width: Theme.Readout.long, alignment: .trailing)
+                .accessibilityLabel("Playhead")
+                .accessibilityValue("\(Int(session.playhead)) seconds")
+
+            TimelineScrubber(project: $project, session: session)
+
+            Text(timecode(project.timelineSeconds))
+                .font(.body.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            Divider().frame(height: 24)
+
+            OutputMeters(meters: session.meters)
+                .frame(width: 180)
         }
+        .padding(.horizontal, Theme.Space.two)
+        .padding(.vertical, Theme.Space.one)
+        .glassPanel(cornerRadius: Theme.Radius.bar)
     }
 
     private func timecode(_ t: Double) -> String {
@@ -405,8 +452,8 @@ struct OutputMeters: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule().fill(Color.green.opacity(0.8)).frame(width: geo.size.width * rms)
-                    Rectangle().fill(meters.peak[channel] >= 1 ? Color.red : Color.primary)
+                    Capsule().fill(Theme.Meter.level).frame(width: geo.size.width * rms)
+                    Rectangle().fill(meters.peak[channel] >= 1 ? Theme.Meter.over : Color.primary)
                         .frame(width: 2)
                         .offset(x: geo.size.width * peak)
                 }

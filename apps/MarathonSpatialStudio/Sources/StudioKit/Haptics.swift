@@ -31,7 +31,7 @@ public enum HapticCharacter: String, Codable, Hashable, Sendable, CaseIterable, 
 }
 
 /// How a project's sound becomes vibration for two hands. The multipliers scale the character's own values.
-public struct HapticSettings: Codable, Hashable, Sendable {
+public struct HapticFeelSettings: Codable, Hashable, Sendable {
     public var character = HapticCharacter.general
     public var strength = 1.0
     public var lowEnd = 1.0
@@ -41,14 +41,26 @@ public struct HapticSettings: Codable, Hashable, Sendable {
     public var spread = 1.6
     /// Hits removed, re-weighted or added by hand in the Haptics workspace. Empty, and left out of the file, until edited.
     public var hitEdits = HapticHitEdits()
+    /// The grips' bass follows what the listener's speakers already deliver. Nil is off, and older documents have none.
+    public var bassHandoff: BassHandoff?
+    /// For the game host: contacts synthesised as vibration (frontier D2). Nil is off; absent in older documents.
+    public var simulationGrips: SimulationGripSettings?
+    /// For the game host: warnings before a structure fails (frontier D5). Nil is off; absent in older documents.
+    public var failurePrecursors: PrecursorSettings?
+    /// For the game host: device sounds from the pad's speaker, at the hand, on two speakers only (frontier D6). Nil is off.
+    public var padSpeaker: PadSpeakerSettings?
+    /// For the game host and this preview: the haptic mix buses (frontier D7). Nil is the library's default graph.
+    public var hapticMix: HapticMixSettings?
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case character, strength, lowEnd, buzz, hits, spread, hitEdits }
+    private enum CodingKeys: String, CodingKey {
+        case character, strength, lowEnd, buzz, hits, spread, hitEdits, bassHandoff, simulationGrips, failurePrecursors, padSpeaker, hapticMix
+    }
 
     /// Every field optional, so projects saved before a field existed (hit edits, for one) still open.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = HapticSettings()
+        let d = HapticFeelSettings()
         character = try c.decodeIfPresent(HapticCharacter.self, forKey: .character) ?? d.character
         strength = try c.decodeIfPresent(Double.self, forKey: .strength) ?? d.strength
         lowEnd = try c.decodeIfPresent(Double.self, forKey: .lowEnd) ?? d.lowEnd
@@ -56,6 +68,11 @@ public struct HapticSettings: Codable, Hashable, Sendable {
         hits = try c.decodeIfPresent(Double.self, forKey: .hits) ?? d.hits
         spread = try c.decodeIfPresent(Double.self, forKey: .spread) ?? d.spread
         hitEdits = try c.decodeIfPresent(HapticHitEdits.self, forKey: .hitEdits) ?? d.hitEdits
+        bassHandoff = try c.decodeIfPresent(BassHandoff.self, forKey: .bassHandoff)
+        simulationGrips = try c.decodeIfPresent(SimulationGripSettings.self, forKey: .simulationGrips)
+        failurePrecursors = try c.decodeIfPresent(PrecursorSettings.self, forKey: .failurePrecursors)
+        padSpeaker = try c.decodeIfPresent(PadSpeakerSettings.self, forKey: .padSpeaker)
+        hapticMix = try c.decodeIfPresent(HapticMixSettings.self, forKey: .hapticMix)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -67,6 +84,77 @@ public struct HapticSettings: Codable, Hashable, Sendable {
         try c.encode(hits, forKey: .hits)
         try c.encode(spread, forKey: .spread)
         if !hitEdits.isEmpty { try c.encode(hitEdits, forKey: .hitEdits) }
+        try c.encodeIfPresent(bassHandoff, forKey: .bassHandoff)
+        try c.encodeIfPresent(simulationGrips, forKey: .simulationGrips)
+        try c.encodeIfPresent(failurePrecursors, forKey: .failurePrecursors)
+        try c.encodeIfPresent(padSpeaker, forKey: .padSpeaker)
+        if let hapticMix, !hapticMix.isDefault { try c.encode(hapticMix, forKey: .hapticMix) }
+    }
+}
+
+/// Bass handoff, as the game's haptic mix does it: on headphones the grips carry the whole body-felt band (30 to 120 Hz); on
+/// speakers only the part the speakers cannot play; with a subwoofer, a floor. Above the split, texture and hits stay.
+public struct BassHandoff: Codable, Hashable, Sendable {
+    /// 2.0: the computer's own speakers (assumed to stop near 160 Hz) rather than desk speakers (near 90 Hz), when nothing is measured.
+    public var builtInSpeakers = true
+    /// The grips' low band on headphones, 0 to 2.
+    public var headphoneLowGain = 1.0
+    /// The least the low band keeps when the room carries all of it, 0 to 1.
+    public var subLowGain = 0.3
+    /// Above the split, every output, 0 to 2.
+    public var highGain = 1.0
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey { case builtInSpeakers, headphoneLowGain, subLowGain, highGain }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = BassHandoff()
+        builtInSpeakers = try c.decodeIfPresent(Bool.self, forKey: .builtInSpeakers) ?? d.builtInSpeakers
+        headphoneLowGain = try c.decodeIfPresent(Double.self, forKey: .headphoneLowGain) ?? d.headphoneLowGain
+        subLowGain = try c.decodeIfPresent(Double.self, forKey: .subLowGain) ?? d.subLowGain
+        highGain = try c.decodeIfPresent(Double.self, forKey: .highGain) ?? d.highGain
+    }
+}
+
+/// What the listener hears through, as the bass handoff sees it.
+public enum HapticOutputKind: String, Sendable {
+    case headphones, stereoSpeakers, speakersWithSubwoofer
+    public var title: String {
+        switch self {
+        case .headphones: "Headphones"
+        case .stereoSpeakers: "Two speakers"
+        case .speakersWithSubwoofer: "Speakers and subwoofer"
+        }
+    }
+}
+
+/// The handoff's decision for one output: where the grips' two bands split, and each band's gain.
+public struct HapticBandSplit: Sendable, Equatable {
+    public enum CutoffSource: String, Sendable { case none, assumed, virtualBass, measured, subwoofer }
+    public var splitHz: Double
+    public var lowGain: Double
+    public var highGain: Double
+    /// How low the room reaches, Hz; 0 on headphones.
+    public var speakerCutoffHz: Double
+    /// 0 to 1: how much of the felt band the room does not deliver.
+    public var missingShare: Double
+    public var cutoffSource: CutoffSource
+    public init(splitHz: Double, lowGain: Double, highGain: Double, speakerCutoffHz: Double, missingShare: Double, cutoffSource: CutoffSource) {
+        self.splitHz = splitHz; self.lowGain = lowGain; self.highGain = highGain
+        self.speakerCutoffHz = speakerCutoffHz; self.missingShare = missingShare; self.cutoffSource = cutoffSource
+    }
+}
+
+extension RenderSettings {
+    /// Headphones for headphone and AirPods output; speakers otherwise, with a subwoofer when the applied calibration measured one.
+    public var hapticOutputKind: HapticOutputKind {
+        switch output {
+        case .binaural, .appleSpatial: return .headphones
+        case .stereo, .speakers3D:
+            if let c = speakerCalibration, c.applies(to: output), c.hasSubwoofer { return .speakersWithSubwoofer }
+            return .stereoSpeakers
+        }
     }
 }
 

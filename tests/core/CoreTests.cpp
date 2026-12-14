@@ -3032,6 +3032,9 @@ int main(int argumentCount, char** arguments) {
         test();
         std::printf("   %s, %.2f s\n", gFailures == before ? "pass" : "FAIL", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
     };
+    // The C API's version is a literal in src/core/Api.cpp (SwiftPM builds it too); it must match CMake's project() VERSION.
+    CHECK(std::strcmp(ms_version_string(), MS_PROJECT_VERSION) == 0, "ms_version_string() is %s, project() VERSION is %s",
+          ms_version_string(), MS_PROJECT_VERSION);
     testSphereModel();
     if (ms_hrtf_create_sphere(kRadius, kRate, &gSphere) != MS_OK || !gSphere) return 2;
     ms_hrtf_info info;

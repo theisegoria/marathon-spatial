@@ -69,12 +69,13 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     func configure(_ c: EngineConfiguration) async throws {
         try lock.withLock {
             configuration = c
-            if let instance = live, instance.limiter == c.render.limiter, instance.rate == c.sampleRate, instance.appleBed == c.render.output.usesAppleSpatial {
+            if let instance = live, instance.canApply(c) {
                 try instance.apply(c)
             } else {
                 closeOutput()
                 let metallib = Bundle.main.url(forResource: "acoustic_trace", withExtension: "metallib")
-                let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, metallib: metallib, appleBed: c.render.output.usesAppleSpatial)
+                let instance = try EngineInstance(rate: c.sampleRate, limiter: c.render.limiter, metallib: metallib, appleBed: c.render.output.usesAppleSpatial,
+                                                  advanced: c.render.advancedSettings)
                 try instance.apply(c)
                 live = instance
             }

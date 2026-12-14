@@ -106,17 +106,32 @@ public enum HapticRuler {
     }
 }
 
-extension HapticSettings {
+extension HapticFeelSettings {
     /// The hits a take carries once this project's edits are applied: what the ruler shows and what export and the controller
     /// play.
     public func hits(for take: HapticTake) -> [HapticHit] {
         hitEdits.apply(to: HapticPattern.analyse(take).transients)
     }
 
-    /// The settings that change the conversion itself; hit edits do not, so editing a hit does not convert again.
-    public var conversion: HapticSettings {
+    /// The settings that change the conversion itself; hit edits do not, so editing a hit does not convert again, and neither do
+    /// the settings only the game host reads (simulation grips, precursors, the pad speaker). The haptic mix does: the preview
+    /// plays at its character's bus level.
+    public var conversion: HapticFeelSettings {
         var s = self
         s.hitEdits = HapticHitEdits()
+        s.simulationGrips = nil
+        s.failurePrecursors = nil
+        s.padSpeaker = nil
+        return s
+    }
+
+    /// The host-only settings carried over a reset of the conversion sliders.
+    public func keepingHostSettings(of other: HapticFeelSettings) -> HapticFeelSettings {
+        var s = self
+        s.hitEdits = other.hitEdits
+        s.simulationGrips = other.simulationGrips
+        s.failurePrecursors = other.failurePrecursors
+        s.padSpeaker = other.padSpeaker
         return s
     }
 }

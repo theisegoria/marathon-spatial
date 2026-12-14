@@ -1,3 +1,4 @@
+#if MARATHON_SPATIAL_LINKED
 import CStudioBridge
 import Foundation
 import StudioKit
@@ -76,3 +77,16 @@ final class CameraHeadTracker {
         engine.setTrackedHead(head)
     }
 }
+#else
+import StudioKit
+
+/// Without the library there is no tracker: the camera is never available and nothing starts.
+@MainActor
+final class CameraHeadTracker {
+    let isAvailable = false
+    let isRefused = false
+    func start(engine: SpatialEngine) {}
+    func stop(engine: SpatialEngine) {}
+    func measureSeat() async -> TrackedHeadPosition? { nil }
+}
+#endif

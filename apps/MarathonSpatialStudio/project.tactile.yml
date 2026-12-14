@@ -1,0 +1,14 @@
+# Included by project.yml when Scripts/generate_xcodeproj.sh finds .tactile/ (Scripts/link_tactile.sh made it from a vendored
+# copy of the DualSense adaptor): the app streams a haptic take's exact vibration to the pad over Bluetooth, as the game does.
+# Without it, Feel on Controller uses Core Haptics only.
+packages:
+  Tactile:
+    path: .tactile
+targets:
+  MarathonSpatialStudio:
+    dependencies:
+      - package: Tactile
+        product: Tactile
+    settings:
+      base:
+        STUDIO_TACTILE_CONDITION: STUDIO_TACTILE

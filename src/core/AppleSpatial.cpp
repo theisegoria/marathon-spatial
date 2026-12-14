@@ -36,7 +36,7 @@ AudioStreamBasicDescription floatFormat(Float64 rate, UInt32 channels) {
     AudioStreamBasicDescription f{};
     f.mSampleRate = rate;
     f.mFormatID = kAudioFormatLinearPCM;
-    f.mFormatFlags = kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved;
+    f.mFormatFlags = static_cast<AudioFormatFlags>(kAudioFormatFlagsNativeFloatPacked) | static_cast<AudioFormatFlags>(kAudioFormatFlagIsNonInterleaved);
     f.mBytesPerPacket = f.mBytesPerFrame = sizeof(float);
     f.mFramesPerPacket = 1;
     f.mChannelsPerFrame = channels;
@@ -92,11 +92,17 @@ ms_status ms_apple_spatial_create(float rate, const ms_speaker_layout* bed, uint
     const OSStatus layoutStatus = AudioUnitSetProperty(s->mixer, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, layout, UInt32(size));
     std::free(layout);
     if (layoutStatus != noErr) return fail(MS_ERR_UNSUPPORTED);
+    // Scopes as AudioUnitProperties.h gives them: algorithm and source mode per input, the rest global. The mixer's own default output
+    // type is external speakers and would be wrong on headphones, so a refusal of the first three is a failure. Its reverb is off by
+    // default and set off again, because the engine has already rendered the room: a second reverb would be a second room.
     UInt32 algorithm = kSpatializationAlgorithm_UseOutputType, mode = kSpatialMixerSourceMode_AmbienceBed,
-           outputType = kSpatialMixerOutputType_Headphones, tracking = headTracking ? 1 : 0, personal = kSpatialMixerPersonalizedHRTFMode_Auto;
-    AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input, 0, &algorithm, sizeof algorithm);
-    AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input, 0, &mode, sizeof mode);
-    AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global, 0, &outputType, sizeof outputType);
+           outputType = kSpatialMixerOutputType_Headphones, tracking = headTracking ? 1 : 0, personal = kSpatialMixerPersonalizedHRTFMode_Auto,
+           reverb = 0;
+    if (AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input, 0, &algorithm, sizeof algorithm) != noErr ||
+        AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input, 0, &mode, sizeof mode) != noErr ||
+        AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global, 0, &outputType, sizeof outputType) != noErr)
+        return fail(MS_ERR_UNSUPPORTED);
+    AudioUnitSetProperty(s->mixer, kAudioUnitProperty_UsesInternalReverb, kAudioUnitScope_Global, 0, &reverb, sizeof reverb);
     AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerEnableHeadTracking, kAudioUnitScope_Global, 0, &tracking, sizeof tracking);
     AudioUnitSetProperty(s->mixer, kAudioUnitProperty_SpatialMixerPersonalizedHRTFMode, kAudioUnitScope_Global, 0, &personal, sizeof personal);
     UInt32 frames = maxFrames;
@@ -140,6 +146,34 @@ ms_status ms_apple_spatial_process(ms_apple_spatial* s, const float* const* chan
     s->sampleTime += frames;
     s->input = nullptr;
     return status == noErr ? MS_OK : MS_ERR_DEVICE;
+}
+
+ms_status ms_apple_spatial_get_state(const ms_apple_spatial* s, ms_apple_spatial_state* state) {
+    if (!s || !s->mixer || !state) return MS_ERR_INVALID_ARGUMENT;
+    *state = {};
+    const auto read = [&](AudioUnitPropertyID id, AudioUnitScope scope) {
+        UInt32 value = 0, size = sizeof value;
+        return AudioUnitGetProperty(s->mixer, id, scope, 0, &value, &size) == noErr ? value : 0xffffffffu;
+    };
+    state->headphones = read(kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global) == kSpatialMixerOutputType_Headphones;
+    state->use_output_type = read(kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input) == kSpatializationAlgorithm_UseOutputType;
+    state->ambience_bed = read(kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input) == kSpatialMixerSourceMode_AmbienceBed;
+    state->internal_reverb = read(kAudioUnitProperty_UsesInternalReverb, kAudioUnitScope_Global) == 1u;
+    state->head_tracking = read(kAudioUnitProperty_SpatialMixerEnableHeadTracking, kAudioUnitScope_Global) == 1u;
+    state->personalized_mode = read(kAudioUnitProperty_SpatialMixerPersonalizedHRTFMode, kAudioUnitScope_Global);
+    state->personalized_in_use = uint32_t(ms_apple_spatial_personalized(s));
+    bool zero = true;
+    for (const AudioUnitParameterID id : {kSpatialMixerParam_HeadYaw, kSpatialMixerParam_HeadPitch, kSpatialMixerParam_HeadRoll}) {
+        AudioUnitParameterValue v = 0;
+        if (AudioUnitGetParameter(s->mixer, id, kAudioUnitScope_Global, 0, &v) == noErr && v != 0.0f) zero = false;
+    }
+    state->head_rotation_zero = zero;
+    Float64 latency = 0;
+    UInt32 latencySize = sizeof latency;
+    if (AudioUnitGetProperty(s->mixer, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &latency, &latencySize) == noErr && latency > 0 &&
+        latency < 1)
+        state->latency_seconds = float(latency);
+    return MS_OK;
 }
 
 int ms_apple_spatial_personalized(const ms_apple_spatial* s) {

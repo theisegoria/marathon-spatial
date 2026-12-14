@@ -364,13 +364,13 @@ final class AuditionPlayer {
         }
         if !attached {
             engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
+            try engine.connectNode(node, to: engine.mainMixerNode, format: format)
             attached = true
         }
         if !engine.isRunning { try engine.start() }
         node.stop()
         node.scheduleBuffer(buffer, at: nil, options: [])
-        node.play()
+        try node.playAudio()
     }
 
     func stop() {

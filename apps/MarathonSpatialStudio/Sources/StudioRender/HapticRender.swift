@@ -4,7 +4,7 @@ import StudioKit
 
 /// Sound to two-hand vibration, through the library's audio-to-haptics converter. Nothing here opens a device.
 public enum HapticRender {
-    public static func parameters(_ s: HapticSettings) -> ms_audio_haptics_params {
+    public static func parameters(_ s: HapticFeelSettings) -> ms_audio_haptics_params {
         var p = ms_audio_haptics_params()
         let preset: ms_audio_haptics_preset = switch s.character {
         case .general: MS_AUDIO_HAPTICS_GENERAL
@@ -26,7 +26,7 @@ public enum HapticRender {
     }
 
     /// Converts interleaved stereo.
-    public static func convert(stereo: [Float], sampleRate: Double, settings: HapticSettings) throws -> HapticTake {
+    public static func convert(stereo: [Float], sampleRate: Double, settings: HapticFeelSettings) throws -> HapticTake {
         var p = parameters(settings)
         var converter: OpaquePointer?
         try check(ms_audio_haptics_create(Float(sampleRate), &p, &converter), "Starting the haptics converter")
@@ -61,6 +61,64 @@ public enum HapticRender {
             out[i] = Float(y)
         }
         return out
+    }
+
+    /// The library's bass handoff (ms_haptic_bass_handoff) for a project's output: headphones, two speakers (the virtual bass cut-off,
+    /// a calibration's measured reach, or the assumed one) or speakers with a subwoofer.
+    public static func bassSplit(_ h: BassHandoff, render: RenderSettings) throws -> HapticBandSplit {
+        var out = ms_haptic_output_desc()
+        switch render.hapticOutputKind {
+        case .headphones: out.kind = UInt32(MS_HAPTIC_OUTPUT_HEADPHONES.rawValue)
+        case .stereoSpeakers: out.kind = UInt32(MS_HAPTIC_OUTPUT_STEREO_SPEAKERS.rawValue)
+        case .speakersWithSubwoofer: out.kind = UInt32(MS_HAPTIC_OUTPUT_SPEAKERS_WITH_SUB.rawValue)
+        }
+        out.built_in = h.builtInSpeakers ? 1 : 0
+        if let c = render.speakerCalibration, c.applies(to: render.output), let cutoff = c.lowCutoffHz { out.measured_cutoff_hz = Float(cutoff) }
+        if (render.virtualBass ?? 0) > 0 { out.virtual_bass_cutoff_hz = Float(render.virtualBassCutoffHz ?? 160) }
+        var p = ms_haptic_bass_params()
+        ms_haptic_bass_params_default(&p)
+        p.headphone_low_gain = Float(min(2, max(0, h.headphoneLowGain)))
+        p.sub_low_gain = Float(min(1, max(0, h.subLowGain)))
+        p.high_gain = Float(min(2, max(0, h.highGain)))
+        var g = ms_haptic_band_gains()
+        try check(ms_haptic_bass_handoff(&out, &p, &g), "Choosing the bass handoff")
+        let source: HapticBandSplit.CutoffSource = switch g.cutoff_source {
+        case UInt32(MS_HAPTIC_CUTOFF_ASSUMED.rawValue): .assumed
+        case UInt32(MS_HAPTIC_CUTOFF_VIRTUAL_BASS.rawValue): .virtualBass
+        case UInt32(MS_HAPTIC_CUTOFF_MEASURED.rawValue): .measured
+        case UInt32(MS_HAPTIC_CUTOFF_SUBWOOFER.rawValue): .subwoofer
+        default: .none
+        }
+        return HapticBandSplit(splitHz: Double(g.split_hz), lowGain: Double(g.low_gain), highGain: Double(g.high_gain),
+                               speakerCutoffHz: Double(g.speaker_cutoff_hz), missingShare: Double(g.missing_share), cutoffSource: source)
+    }
+
+    /// The take with the handoff's two-band gains on both hands (ms_haptic_bands_process, a Linkwitz-Riley split at once, no ramp).
+    public static func applyBassSplit(_ split: HapticBandSplit, to take: HapticTake) throws -> HapticTake {
+        var g = ms_haptic_band_gains()
+        g.split_hz = Float(split.splitHz)
+        g.low_gain = Float(split.lowGain)
+        g.high_gain = Float(split.highGain)
+        var bands: OpaquePointer?
+        try check(ms_haptic_bands_create(Float(take.sampleRate), &g, 0.05, &bands), "Starting the grips' band split")
+        defer { ms_haptic_bands_destroy(bands) }
+        try check(ms_haptic_bands_set_now(bands, &g), "Setting the grips' band split")
+        let frames = min(take.left.count, take.right.count)
+        var interleaved = [Float](repeating: 0, count: frames * 2)
+        for i in 0..<frames { interleaved[2 * i] = take.left[i]; interleaved[2 * i + 1] = take.right[i] }
+        try check(ms_haptic_bands_process(bands, &interleaved, UInt32(frames)), "Splitting the grips' bands")
+        var out = take
+        out.left = (0..<frames).map { interleaved[2 * $0] }
+        out.right = (0..<frames).map { interleaved[2 * $0 + 1] }
+        return out
+    }
+
+    /// Converts, then hands the bass off for the project's output when the handoff is on, then sets the level of the character's
+    /// haptic mix bus when the project edits the mix. With neither, the take is the converter's own.
+    public static func convert(stereo: [Float], sampleRate: Double, settings: HapticFeelSettings, render: RenderSettings) throws -> HapticTake {
+        var take = try convert(stereo: stereo, sampleRate: sampleRate, settings: settings)
+        if let handoff = settings.bassHandoff { take = try applyBassSplit(bassSplit(handoff, render: render), to: take) }
+        return try GameHapticsRender.applyMix(settings, to: take)
     }
 
     /// An Equalizer APO / AutoEq parametric file through the library's parser; nil when it holds no filter.

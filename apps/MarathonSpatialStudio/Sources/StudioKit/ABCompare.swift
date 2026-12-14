@@ -27,6 +27,8 @@ public extension RenderSettings {
         r.listeningRoom = nil
         r.virtualBass = nil
         r.outputProcessing = nil
+        // Speaker correction belongs to the speakers, so a speaker reference keeps it; a headphone one must not gain it.
+        if output != .stereo && output != .speakers3D { r.speakerCalibration = nil }
         r.masterGainDB = masterGainDB + matchGainDB
         return r
     }
@@ -154,7 +156,7 @@ public enum InspectorAnchor: String, Hashable, Sendable {
 /// One stage of the output chain as the chain strip draws it.
 public struct ChainStage: Hashable, Sendable, Identifiable {
     public enum Kind: String, Hashable, Sendable, CaseIterable {
-        case sources, spatial, virtualizer, roomFloor, quietListening, headphoneEQ, virtualBass, dynamics, limiter, device
+        case sources, spatial, virtualizer, roomFloor, quietListening, headphoneEQ, virtualBass, speakerCorrection, dynamics, limiter, device
     }
     public var kind: Kind
     public var title: String
@@ -212,6 +214,13 @@ public enum SignalChain {
             out.append(ChainStage(kind: .virtualBass, title: "Virtual bass", symbol: "waveform.path", isOn: on,
                                   explanation: "Plays bass the speakers cannot reach as its harmonics, which the ear hears as the low note. " + (on ? "On." : "Off."),
                                   anchor: .render))
+        }
+        if output == .stereo || output == .speakers3D {
+            let on = render.speakerCalibration?.applies(to: output) ?? false
+            out.append(ChainStage(kind: .speakerCorrection, title: "Speaker EQ", symbol: "waveform.badge.mic", isOn: on,
+                                  explanation: "Corrects your own speakers' level, timing and tone, as measured where you sit. "
+                                      + (on ? "On." : render.speakerCalibration == nil ? "Not measured yet." : "Off."),
+                                  anchor: .output))
         }
         let dynamicsOn = o.dynamics != .off || o.loudnessTargetLUFS != nil
         out.append(ChainStage(kind: .dynamics, title: "Dynamics", symbol: "dial.medium", isOn: dynamicsOn,

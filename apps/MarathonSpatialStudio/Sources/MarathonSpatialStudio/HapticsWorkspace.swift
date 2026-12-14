@@ -32,11 +32,17 @@ struct HapticsWorkspace: View {
 
     private nonisolated static let sampleRate = 48000.0
     private nonisolated static let longest = 12.0
-    private var settings: HapticSettings { project.haptics ?? HapticSettings() }
-    private var settingsBinding: Binding<HapticSettings> {
-        Binding(get: { project.haptics ?? HapticSettings() }, set: { project.haptics = $0 })
+    private var settings: HapticFeelSettings { project.haptics ?? HapticFeelSettings() }
+    private var settingsBinding: Binding<HapticFeelSettings> {
+        Binding(get: { project.haptics ?? HapticFeelSettings() }, set: { project.haptics = $0 })
     }
     private var seconds: Double { min(Self.longest, max(1, project.timelineSeconds)) }
+    /// What the bass handoff reads from the project's output; a change converts again.
+    private var handoffContext: String {
+        let r = project.render
+        return "\(r.hapticOutputKind.rawValue) \(r.virtualBass ?? 0) \(r.virtualBassCutoffHz ?? 0) \(r.speakerCalibration?.lowCutoffHz ?? 0) "
+            + "\(r.speakerCalibration?.applies(to: r.output) ?? false)"
+    }
 
     var body: some View {
         ScrollView {
@@ -45,6 +51,9 @@ struct HapticsWorkspace: View {
                 #if MARATHON_SPATIAL_LINKED
                 lanes
                 controls
+                GameHostPanel(settings: settingsBinding, output: $project.render.output, sound: take?.sound ?? [],
+                              sampleRate: Self.sampleRate, renderProject: { render() },
+                              alert: { session.alert = $0 }, exported: { session.sounds.play(.exportComplete) })
                 #else
                 ContentUnavailableView("Haptics need the library", systemImage: "gamecontroller",
                                        description: Text("This build is not linked to Marathon Spatial, so it cannot render or convert sound."))
@@ -54,7 +63,11 @@ struct HapticsWorkspace: View {
             .frame(maxWidth: 980, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        // A scroll view asks for its content's whole height, which with the game panel exceeds a laptop screen; the window
+        // takes its height from the screen, as the inspector column does (WindowSizeTests).
+        .frame(minHeight: 0, idealHeight: InspectorView.idealHeight, maxHeight: .infinity)
         .onChange(of: settings.conversion) { reconvert() }
+        .onChange(of: handoffContext) { if settings.bassHandoff != nil { reconvert() } }
         .onDisappear {
             task?.cancel()
             feel.stop()
@@ -191,11 +204,10 @@ struct HapticsWorkspace: View {
                 Text(settings.character.summary).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reset") {
-                    var reset = HapticSettings()
-                    reset.hitEdits = settings.hitEdits  // the sliders only; Revert Hits undoes hit edits
-                    project.haptics = reset
+                    // The sliders only: Revert Hits undoes hit edits, and the game host's settings below keep their own resets.
+                    project.haptics = HapticFeelSettings().keepingHostSettings(of: settings)
                 }
-                .disabled(settings.conversion == HapticSettings())
+                .disabled(settings.conversion == HapticFeelSettings())
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 slider("Strength", "Overall level into the grips", s.strength, 0...2)
@@ -204,8 +216,12 @@ struct HapticsWorkspace: View {
                 slider("Hits", "A short burst at each onset", s.hits, 0...2)
                 slider("Left and right", "How far a sound to one side leans into that hand", s.spread, 0...3)
             }
+            #if MARATHON_SPATIAL_LINKED
+            Divider()
+            BassHandoffRows(handoff: s.bassHandoff, render: project.render)
+            #endif
         }
-        .padding(16)
+        .padding(Theme.Space.two)
         .glassPanel()
     }
 
@@ -240,7 +256,7 @@ struct HapticsWorkspace: View {
         var binaural = project
         binaural.render.output = .binaural  // left and right ears, so balance means direction
         let snapshot = binaural
-        let duration = seconds, settings = settings
+        let duration = seconds, settings = settings, listening = project.render
         task = Task {
             do {
                 let configuration = try await ProjectCompiler.configuration(project: snapshot, store: .shared, sampleRate: Self.sampleRate)
@@ -249,17 +265,19 @@ struct HapticsWorkspace: View {
                                             strikes: snapshot.strikes.filter { $0.timeSeconds < duration }.sorted { $0.timeSeconds < $1.timeSeconds })
                 let result = try await Task.detached(priority: .userInitiated) {
                     let stereo = try HapticRender.renderStereo(configuration, request)
-                    let take = try HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings)
+                    let take = try HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings, render: listening)
                     return (stereo, take, try HapticRender.controllerSpeaker(take.sound, sampleRate: Self.sampleRate),
                             HapticPattern.analyse(take))
                 }.value
                 try Task.checkCancellation()
                 (stereo, take, padSpeaker, analysis) = result
+                session.sounds.play(.renderComplete)
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
                 take = nil
                 analysis = nil
+                session.sounds.play(.error)
             }
             rendering = false
         }
@@ -269,11 +287,12 @@ struct HapticsWorkspace: View {
     private func reconvert() {
         #if MARATHON_SPATIAL_LINKED
         guard !stereo.isEmpty, !rendering else { return }
-        let stereo = stereo, settings = settings
+        let stereo = stereo, settings = settings, listening = project.render
         task?.cancel()
         task = Task {
             let converted = await Task.detached(priority: .userInitiated) { () -> (HapticTake, HapticPattern.Analysis)? in
-                guard let take = try? HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings) else { return nil }
+                guard let take = try? HapticRender.convert(stereo: stereo, sampleRate: Self.sampleRate, settings: settings, render: listening)
+                else { return nil }
                 return (take, HapticPattern.analyse(take))
             }.value
             if !Task.isCancelled, let converted { (take, analysis) = converted }
@@ -669,3 +688,94 @@ private struct HitRuler: View {
         }
     }
 }
+
+#if MARATHON_SPATIAL_LINKED
+/// The bass handoff for the project's output: what the grips carry below the split and above it, and why.
+struct BassHandoffRows: View {
+    @Binding var handoff: BassHandoff?
+    var render: RenderSettings
+    @State private var showGains = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.one) {
+            Toggle(isOn: Binding(get: { handoff != nil }, set: { handoff = $0 ? (handoff ?? BassHandoff()) : nil })) {
+                VStack(alignment: .leading, spacing: Theme.Space.hairline) {
+                    Text("Hand off bass to the room")
+                    Text("The grips carry only the felt bass your speakers cannot play; on headphones, all of it.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            if let h = handoff {
+                let split = try? HapticRender.bassSplit(h, render: render)
+                if let split { BassSplitReadout(split: split, output: render.hapticOutputKind) }
+                if render.hapticOutputKind == .stereoSpeakers, split?.cutoffSource == .assumed {
+                    Picker("Speakers", selection: Binding(get: { h.builtInSpeakers }, set: { handoff?.builtInSpeakers = $0 })) {
+                        Text("Computer's own").tag(true)
+                        Text("Desk speakers").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Nothing measured, so the speakers' reach is assumed: about 160 Hz for a laptop, 90 Hz for desk speakers")
+                }
+                DisclosureGroup("Band gains", isExpanded: $showGains) {
+                    Grid(alignment: .leading, horizontalSpacing: Theme.Space.oneHalf, verticalSpacing: Theme.Space.one) {
+                        gain("Low on headphones", \.headphoneLowGain, 0...2, BassHandoff().headphoneLowGain)
+                        gain("Low floor with a subwoofer", \.subLowGain, 0...1, BassHandoff().subLowGain)
+                        gain("Above the split", \.highGain, 0...2, BassHandoff().highGain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func gain(_ title: String, _ key: WritableKeyPath<BassHandoff, Double>, _ range: ClosedRange<Double>, _ standard: Double) -> some View {
+        GridRow {
+            Text(title).gridColumnAlignment(.trailing)
+            Slider(value: Binding(get: { handoff?[keyPath: key] ?? standard }, set: { handoff?[keyPath: key] = $0 }), in: range)
+                .frame(minWidth: 180)
+                .accessibilityLabel(title)
+            Text((handoff?[keyPath: key] ?? standard).formatted(.number.precision(.fractionLength(2))))
+                .monospacedDigit().foregroundStyle(.secondary).frame(width: Theme.Readout.short, alignment: .trailing)
+            Button("Reset", systemImage: "arrow.uturn.backward") { handoff?[keyPath: key] = standard }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .disabled((handoff?[keyPath: key] ?? standard) == standard)
+                .help("Back to \(standard.formatted())")
+        }
+    }
+}
+
+/// The split and the two gains, with where the room's reach came from.
+private struct BassSplitReadout: View {
+    var split: HapticBandSplit
+    var output: HapticOutputKind
+
+    var body: some View {
+        HStack(spacing: Theme.Space.three) {
+            fact("Output", output.title)
+            fact("Split", split.splitHz.formatted(.number.precision(.fractionLength(0))) + " Hz")
+            fact("Low band", "×" + split.lowGain.formatted(.number.precision(.fractionLength(2))))
+            fact("High band", "×" + split.highGain.formatted(.number.precision(.fractionLength(2))))
+            fact("Room reaches", reach)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var reach: String {
+        switch split.cutoffSource {
+        case .none: "Nothing (headphones)"
+        case .assumed: "\(Int(split.speakerCutoffHz.rounded())) Hz, assumed"
+        case .virtualBass: "\(Int(split.speakerCutoffHz.rounded())) Hz, virtual bass"
+        case .measured: "\(Int(split.speakerCutoffHz.rounded())) Hz, measured"
+        case .subwoofer: "\(Int(split.speakerCutoffHz.rounded())) Hz, subwoofer"
+        }
+    }
+
+    private func fact(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.hairline) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.callout.monospacedDigit())
+        }
+    }
+}
+#endif

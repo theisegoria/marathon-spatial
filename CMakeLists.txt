@@ -1,7 +1,7 @@
 # Marathon Spatial: spatial and physics-based audio for any headphones. macOS 27+, Apple silicon M3+.
 # Stands alone, or joins a host through add_subdirectory. It takes nothing from any host project.
 cmake_minimum_required(VERSION 3.28)
-project(MarathonSpatial VERSION 0.1.0 LANGUAGES C CXX)
+project(MarathonSpatial VERSION 0.3.0 LANGUAGES C CXX)
 set(MARATHON_SPATIAL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # The one switch for every test of the library. Off in a host, where they stay out of its build and out of its ctest.
@@ -31,8 +31,8 @@ target_link_libraries(marathon_spatial_mysofa PUBLIC z)
 
 # The whole engine except device output: anything linking this alone cannot open an audio device.
 add_library(marathon_spatial_core STATIC
-    src/core/Api.cpp src/core/Ambisonics.cpp src/core/Dsp.cpp src/core/Engine.cpp src/core/Speakers.cpp src/core/DeviceChannels.cpp src/core/Crosstalk.cpp src/core/Latency.cpp src/core/RoomFloor.cpp src/core/Dynamics.cpp src/core/AppleSpatial.cpp src/core/OutputEq.cpp src/core/HeadLatency.cpp src/core/SpeakerCal.cpp
-    src/hrtf/HrtfBuild.cpp src/hrtf/HrtfFile.cpp src/hrtf/SphereHead.cpp src/hrtf/HrtfCatalogue.cpp)
+    src/core/Api.cpp src/core/Ambisonics.cpp src/core/Dsp.cpp src/core/Engine.cpp src/core/Speakers.cpp src/core/DeviceChannels.cpp src/core/Crosstalk.cpp src/core/Latency.cpp src/core/RoomFloor.cpp src/core/Dynamics.cpp src/core/AppleSpatial.cpp src/core/OutputEq.cpp src/core/HeadLatency.cpp src/core/SpeakerCal.cpp src/core/Eval.cpp src/core/HeadMotion.cpp
+    src/hrtf/HrtfBuild.cpp src/hrtf/HrtfFile.cpp src/hrtf/SphereHead.cpp src/hrtf/HrtfCatalogue.cpp src/hrtf/HrtfTournament.cpp)
 target_compile_features(marathon_spatial_core PUBLIC cxx_std_20)
 target_include_directories(marathon_spatial_core PUBLIC include PRIVATE src)
 target_compile_options(marathon_spatial_core PRIVATE -Wall -Wextra)
@@ -62,6 +62,16 @@ if(MARATHON_SPATIAL_BUILD_TOOLS)
     target_link_libraries(marathon_spatial_hrtf_catalogue PRIVATE marathon_spatial_core)
 endif()
 
+# The route latency harness plays a chirp through the default output: the one program here that makes sound. Off unless asked for,
+# never run by ctest, and it refuses to play without --play.
+option(MARATHON_SPATIAL_BUILD_LATENCY_HARNESS "Build the route latency harness (plays sound when run with --play)" OFF)
+if(MARATHON_SPATIAL_BUILD_LATENCY_HARNESS)
+    add_executable(marathon_spatial_route_latency tools/route_latency.mm)
+    set_source_files_properties(tools/route_latency.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_features(marathon_spatial_route_latency PRIVATE cxx_std_20)
+    target_link_libraries(marathon_spatial_route_latency PRIVATE marathon_spatial_core "-framework AVFAudio" "-framework Foundation")
+endif()
+
 if(MARATHON_SPATIAL_BUILD_TESTS)
     enable_testing()
     # A dylib, because interposing only works from one. It counts allocations and blocking calls on one chosen thread.
@@ -71,7 +81,8 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_include_directories(marathon_spatial_core_tests PRIVATE src tests/core)
     target_compile_features(marathon_spatial_core_tests PRIVATE cxx_std_20)
     target_link_libraries(marathon_spatial_core_tests PRIVATE marathon_spatial_core marathon_spatial_rt_probe)
-    target_compile_definitions(marathon_spatial_core_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
+    target_compile_definitions(marathon_spatial_core_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf"
+                                                                   MS_PROJECT_VERSION="${PROJECT_VERSION}")
     add_test(NAME marathon_spatial_core COMMAND marathon_spatial_core_tests)
     set_tests_properties(marathon_spatial_core PROPERTIES LABELS "cpu;audio" TIMEOUT 600)
     # Apple's spatial mixer, offline; skipped where the system has none. It renders into memory and opens no device.
@@ -105,6 +116,12 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_compile_definitions(marathon_spatial_hrtf_catalogue_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
     add_test(NAME marathon_spatial_hrtf_catalogue COMMAND marathon_spatial_hrtf_catalogue_tests)
     set_tests_properties(marathon_spatial_hrtf_catalogue PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
+    # Frontier B1: the tournament, the bank's manifest, and with MS_HRTF_BANK set the bank harness (localisation model, leave one out).
+    add_executable(marathon_spatial_hrtf_bank_tests tests/hrtf_bank_tests.cpp)
+    target_link_libraries(marathon_spatial_hrtf_bank_tests PRIVATE marathon_spatial_core)
+    target_compile_definitions(marathon_spatial_hrtf_bank_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
+    add_test(NAME marathon_spatial_hrtf_bank COMMAND marathon_spatial_hrtf_bank_tests)
+    set_tests_properties(marathon_spatial_hrtf_bank PROPERTIES LABELS "cpu;audio" TIMEOUT 900)
     set_tests_properties(marathon_spatial_latency PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
     add_executable(marathon_spatial_head_latency_tests tests/head_latency_tests.cpp)
     target_link_libraries(marathon_spatial_head_latency_tests PRIVATE marathon_spatial_core)
@@ -121,6 +138,25 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_link_libraries(marathon_spatial_magls_tests PRIVATE marathon_spatial_core)
     add_test(NAME marathon_spatial_magls COMMAND marathon_spatial_magls_tests)
     set_tests_properties(marathon_spatial_magls PROPERTIES LABELS "cpu;audio" TIMEOUT 300)
+    # The objective evaluation harness (marathon_spatial_eval.h): closed-form signals, then the vendored sets.
+    add_executable(marathon_spatial_eval_tests tests/eval_tests.cpp)
+    target_include_directories(marathon_spatial_eval_tests PRIVATE src)
+    target_compile_features(marathon_spatial_eval_tests PRIVATE cxx_std_20)
+    target_link_libraries(marathon_spatial_eval_tests PRIVATE marathon_spatial_core)
+    target_compile_definitions(marathon_spatial_eval_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
+    add_test(NAME marathon_spatial_eval COMMAND marathon_spatial_eval_tests)
+    set_tests_properties(marathon_spatial_eval PROPERTIES LABELS "cpu;audio" TIMEOUT 300)
+    # Head pose conditioning (marathon_spatial_head.h): jitter, lag, no drift back, re-centre only on request.
+    add_executable(marathon_spatial_head_motion_tests tests/head_motion_tests.cpp)
+    target_link_libraries(marathon_spatial_head_motion_tests PRIVATE marathon_spatial_core)
+    add_test(NAME marathon_spatial_head_motion COMMAND marathon_spatial_head_motion_tests)
+    set_tests_properties(marathon_spatial_head_motion PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
+    # Render cost per block at a busy game's load; serial, so other tests do not share its core.
+    add_executable(marathon_spatial_cost_tests tests/cost_tests.cpp)
+    target_link_libraries(marathon_spatial_cost_tests PRIVATE marathon_spatial_core)
+    target_compile_definitions(marathon_spatial_cost_tests PRIVATE MS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf")
+    add_test(NAME marathon_spatial_cost COMMAND marathon_spatial_cost_tests)
+    set_tests_properties(marathon_spatial_cost PROPERTIES LABELS "cpu;audio;perf" TIMEOUT 120 RUN_SERIAL TRUE)
     # Needs a SOFA file named by MS_TEST_SOFA. None ships with the library, so without one ctest says Skipped, not Passed.
     add_test(NAME marathon_spatial_sofa COMMAND marathon_spatial_core_tests --sofa)
     set_tests_properties(marathon_spatial_sofa PROPERTIES LABELS "cpu;audio" TIMEOUT 120 SKIP_RETURN_CODE 77)

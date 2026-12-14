@@ -13,7 +13,7 @@ import PackageDescription
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let libraryRoot = URL(fileURLWithPath: "\(here)/../..").standardized.path
 // Everything but device output. StudioRender and its tests link only these, so they cannot open a device.
-let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics", "marathon_spatial_haptics", "marathon_spatial_bass", "marathon_spatial_loudness"]
+let renderLibraries = ["marathon_spatial_core", "marathon_spatial_mysofa", "marathon_spatial_physics", "marathon_spatial_acoustics", "marathon_spatial_haptics", "marathon_spatial_bass", "marathon_spatial_loudness", "marathon_spatial_haptic_mix", "marathon_spatial_contact_haptics", "marathon_spatial_precursor", "marathon_spatial_radio"]
 let spatialLibraries = renderLibraries + ["marathon_spatial_output"]
 let environment = ProcessInfo.processInfo.environment
 let buildDirectory = environment["MARATHON_SPATIAL_LIB_DIR"] ?? "\(libraryRoot)/build"
@@ -60,6 +60,10 @@ if linked {
     targets.append(.executableTarget(name: "MarathonSpatialStudio", dependencies: ["StudioKit"],
                                      swiftSettings: [.swiftLanguageMode(.v6)]))
 }
+// The app's own views and services, measured and driven headless: no window is shown and no sound is played.
+targets.append(.testTarget(
+    name: "StudioAppTests", dependencies: ["StudioKit", "MarathonSpatialStudio"],
+    swiftSettings: [.swiftLanguageMode(.v6)] + (linked ? [.define("MARATHON_SPATIAL_LINKED")] : [])))
 
 let package = Package(
     name: "MarathonSpatialStudio",
@@ -67,7 +71,11 @@ let package = Package(
     products: [
         .library(name: "StudioKit", targets: ["StudioKit"]),
         .executable(name: "MarathonSpatialStudio", targets: ["MarathonSpatialStudio"]),
-    ],
+    ] + (linked ? [
+        // For MarathonSpatialStudio.xcodeproj (project.yml): its app target compiles the app's sources and links these.
+        .library(name: "StudioRender", targets: ["StudioRender"]),
+        .library(name: "CStudioBridge", targets: ["CStudioBridge"]),
+    ] : []),
     dependencies: tactile ? [.package(path: tactilePath)] : [],
     targets: targets
 )

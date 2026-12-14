@@ -53,7 +53,26 @@ int main() {
     std::vector<const float*> none(bed.count, nullptr);
     check(ms_apple_spatial_process(stage, none.data(), 1024, l.data(), r.data()) == MS_ERR_LIMIT_REACHED, "more than max_frames is refused");
     std::printf("  personalised HRTF in use: %d (needs the entitlement and a profile)\n", ms_apple_spatial_personalized(stage));
+    // One spatialiser, read back from the mixer: headphones through the output-type algorithm, an ambience bed, no reverb of its own,
+    // head tracking as asked, personalised HRTF automatic, its own head rotation at zero.
+    ms_apple_spatial_state state{};
+    check(ms_apple_spatial_get_state(stage, &state) == MS_OK, "the mixer's state reads back");
+    std::printf("  headphones %u, output-type algorithm %u, ambience bed %u, own reverb %u, head tracking %u, personalised mode %u, head rotation zero %u\n",
+                state.headphones, state.use_output_type, state.ambience_bed, state.internal_reverb, state.head_tracking, state.personalized_mode,
+                state.head_rotation_zero);
+    check(state.headphones && state.use_output_type && state.ambience_bed, "headphone output, output-type algorithm, the bed as an ambience bed");
+    check(!state.internal_reverb, "no reverb of the mixer's own: the engine has rendered the room");
+    check(!state.head_tracking && state.head_rotation_zero, "head tracking off as asked, and no head rotation of its own");
+    check(state.personalized_mode == 2, "personalised HRTF automatic");
+    std::printf("  the mixer's own latency: %.2f ms\n", 1000.0 * state.latency_seconds);
+    check(state.latency_seconds >= 0 && state.latency_seconds < 0.1f, "its own latency reads back within 0 to 100 ms");
     ms_apple_spatial_destroy(stage);
+    ms_apple_spatial* tracked = nullptr;
+    check(ms_apple_spatial_create(48000.0f, &bed, 512, 1, &tracked) == MS_OK && ms_apple_spatial_get_state(tracked, &state) == MS_OK &&
+              state.head_tracking && state.head_rotation_zero,
+          "asked for head tracking, the mixer reports it on (it follows AirPods only with the head-pose entitlement)");
+    ms_apple_spatial_destroy(tracked);
+    check(ms_apple_spatial_get_state(nullptr, &state) == MS_ERR_INVALID_ARGUMENT, "a null stage is refused");
     check(ms_apple_spatial_create(48000.0f, nullptr, 512, 0, &stage) == MS_ERR_INVALID_ARGUMENT, "a null bed is refused");
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;

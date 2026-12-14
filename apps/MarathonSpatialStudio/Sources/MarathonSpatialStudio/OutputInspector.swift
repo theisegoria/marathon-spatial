@@ -56,6 +56,9 @@ struct OutputInspector: View {
                 }
                 Text(virtualizerCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if project.render.output == .stereo || project.render.output == .speakers3D {
+                SpeakerCalibrationRows(render: $project.render, session: session)
+            }
         }
     }
 

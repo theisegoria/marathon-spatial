@@ -1,0 +1,605 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		08AC03AD0A2B4C4793B3B5DD /* RoomWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6B5857CFA041BC6FEF4FCC7 /* RoomWorkspace.swift */; };
+		0DF46A7A2A130A754619319A /* CameraHeadTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D98083B14E66F02F485514FE /* CameraHeadTracker.swift */; };
+		103C6F9331A29E158B6B5629 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 6C2A7A4500C84FB35957330B /* AppIcon.icon */; };
+		1133AF7E88347C3FF715D2DC /* StudioRender in Frameworks */ = {isa = PBXBuildFile; productRef = 63ADFEFC5C96F95CD6D5B5B8 /* StudioRender */; };
+		1409014F8E32E654B4A4E514 /* HapticsWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF9DDF48B7EC3963031CABB /* HapticsWorkspace.swift */; };
+		1D498490B397CDA0A7CBC7E3 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BA6A4CFAB5F7AD168B0426CF /* Accelerate.framework */; };
+		26DBE3034F6686F506E10B4C /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0E8167BB9896ECDC2E7E02 /* Palette.swift */; };
+		29CE12B5CB0324DDD94A3388 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 19A64C6E70A648538CA1B374 /* QuartzCore.framework */; };
+		2CA5E7709641454C6E0041D5 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9103E04A05D96925C07CF815 /* CoreVideo.framework */; };
+		341B61E2091011D6435E7EFF /* ABCompareViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CDADCB049E344CA779DED37 /* ABCompareViews.swift */; };
+		35C27414791EC6DE425E1B29 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 83DCBB61E2354432EBB3B00A /* AudioToolbox.framework */; };
+		3F726E2DDC184393C26F7217 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = B57032351995F6B481085BF9 /* App.swift */; };
+		45AECF5CA411DA7C1DC56F86 /* CoreHaptics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 342D315460E321BEEE4D5A22 /* CoreHaptics.framework */; };
+		46AFFF1C41566D3F805933CF /* PlaygroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51B0DAAA3D523758D6582289 /* PlaygroundView.swift */; };
+		48207EEDDFC9D600F90793CB /* OutputInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13DFFD14F04A0EEC8BE6B5A9 /* OutputInspector.swift */; };
+		5D4E2DDAFF9196B61644FCD1 /* ListeningRoomViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED60A896E3A64A64F9DE452 /* ListeningRoomViews.swift */; };
+		7DC8E77CA1C06390501B04DD /* AppSoundOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EDF88E2EDBAFA332068CC85 /* AppSoundOutput.swift */; };
+		7F9055CD2082B06B908542FA /* HRTFFitSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D2F1580060C53AD5C4E2091 /* HRTFFitSheet.swift */; };
+		8514817F868FF6EFFEC948F2 /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F922EF9EAB83F83DA9ABEE1 /* ExportSheet.swift */; };
+		8CA681F0435E16A7A1AC0D6C /* MicrophoneCalibrationRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */; };
+		8D23C44E54D67577458E3D31 /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B144D9797C5BE1F4D250A616 /* GameController.framework */; };
+		96B1BDC681F91F4CF6B69D11 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01F1B2CEFCB19368FABB9C9 /* Theme.swift */; };
+		9DFDF5FED6DA70E3D4DAE725 /* GameHostPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD508AEA0330CF0CF6403E7E /* GameHostPanel.swift */; };
+		A51E4D74AF5B7D582A9C2B39 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D3F0830266FE835BB8597D24 /* CoreAudio.framework */; };
+		A6A71A92054AC565A5A22A6B /* LibraryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03CC3823811A6ACE5ED45033 /* LibraryEngine.swift */; };
+		B035B9967CD6C4911ADE4917 /* SpeakerCalibrationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 652464812B717F423C1F9749 /* SpeakerCalibrationViews.swift */; };
+		B0E32494333C37E30BB9A475 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EB0EAE3B63E3898B5F4B45AF /* AVFoundation.framework */; };
+		B1D7077A9226CDC99D415B1E /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = 72842497C0515ED9C9F2537D /* StudioKit */; };
+		B6B9D11CCA956C185C16807E /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F23DD1221852BC197611072 /* Metal.framework */; };
+		C11D690026BBB44F82D95F0D /* HapticRenderBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37FBD5621DDA8AAD01F1F998 /* HapticRenderBridge.swift */; };
+		C14B2424147E01091D68AED3 /* HRTFLibrarySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69BCBB47F6CBD50988FF07F /* HRTFLibrarySheet.swift */; };
+		C983068FA84885B53216481A /* EngineFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A561E57EE45536F7A99FE9EE /* EngineFactory.swift */; };
+		CFF59A1650E6F503046E5CBB /* ListeningSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FB9C23E291D6FF4C37F9B9A /* ListeningSetupSheet.swift */; };
+		D4FB8C48E2C2B9424C904085 /* Sounds in Resources */ = {isa = PBXBuildFile; fileRef = 6901D5AE500F3DE5874EFAF3 /* Sounds */; };
+		E1230E2771DA101C4174943A /* CStudioBridge in Frameworks */ = {isa = PBXBuildFile; productRef = DE0F5C7D66CD9EAEF123C5DC /* CStudioBridge */; };
+		E1DB22E4B1BEB2369CFCDF95 /* ProjectWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 223BEC7E4C7ED0A5804DEFF3 /* ProjectWindow.swift */; };
+		E73A6C32368851AEE338965B /* HeadTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A7B2D7B03B18CB0AD48F9E9 /* HeadTracker.swift */; };
+		E74C30DB34FEBC66F1234CF1 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 623F027BDFB31D37AE7692F3 /* Vision.framework */; };
+		EF01DA9F1C9945BAEBC16662 /* ControllerFeel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11E7644428C72F9479B5D847 /* ControllerFeel.swift */; };
+		EFE0E72376CD95B57A623D9B /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C113C841ACF84F3290B00843 /* CoreMedia.framework */; };
+		F5BB44049AB2A30EE77858F2 /* ProjectSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = D76547BA9FB84EE345EFA457 /* ProjectSession.swift */; };
+		FEE4297E04B533FB4AFA6567 /* InspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1839E4BEE22F567B6E9B2444 /* InspectorView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		03CC3823811A6ACE5ED45033 /* LibraryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryEngine.swift; sourceTree = "<group>"; };
+		0A7B2D7B03B18CB0AD48F9E9 /* HeadTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadTracker.swift; sourceTree = "<group>"; };
+		0F23DD1221852BC197611072 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		0FB9C23E291D6FF4C37F9B9A /* ListeningSetupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningSetupSheet.swift; sourceTree = "<group>"; };
+		11E7644428C72F9479B5D847 /* ControllerFeel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerFeel.swift; sourceTree = "<group>"; };
+		13DFFD14F04A0EEC8BE6B5A9 /* OutputInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputInspector.swift; sourceTree = "<group>"; };
+		1839E4BEE22F567B6E9B2444 /* InspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorView.swift; sourceTree = "<group>"; };
+		19A64C6E70A648538CA1B374 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		1C9EBED460A53236416FCE52 /* MarathonSpatialStudio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MarathonSpatialStudio.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1F922EF9EAB83F83DA9ABEE1 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSheet.swift; sourceTree = "<group>"; };
+		223BEC7E4C7ED0A5804DEFF3 /* ProjectWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectWindow.swift; sourceTree = "<group>"; };
+		2D2F1580060C53AD5C4E2091 /* HRTFFitSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRTFFitSheet.swift; sourceTree = "<group>"; };
+		2EDF88E2EDBAFA332068CC85 /* AppSoundOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSoundOutput.swift; sourceTree = "<group>"; };
+		342D315460E321BEEE4D5A22 /* CoreHaptics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreHaptics.framework; path = System/Library/Frameworks/CoreHaptics.framework; sourceTree = SDKROOT; };
+		37FBD5621DDA8AAD01F1F998 /* HapticRenderBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HapticRenderBridge.swift; sourceTree = "<group>"; };
+		3D99F41CFEDFB38E8AAF85E2 /* MarathonSpatialStudio */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MarathonSpatialStudio; path = .; sourceTree = SOURCE_ROOT; };
+		4CDADCB049E344CA779DED37 /* ABCompareViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ABCompareViews.swift; sourceTree = "<group>"; };
+		4ED60A896E3A64A64F9DE452 /* ListeningRoomViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningRoomViews.swift; sourceTree = "<group>"; };
+		51B0DAAA3D523758D6582289 /* PlaygroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaygroundView.swift; sourceTree = "<group>"; };
+		623F027BDFB31D37AE7692F3 /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
+		652464812B717F423C1F9749 /* SpeakerCalibrationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerCalibrationViews.swift; sourceTree = "<group>"; };
+		6901D5AE500F3DE5874EFAF3 /* Sounds */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Sounds; path = Resources/Sounds; sourceTree = SOURCE_ROOT; };
+		6C2A7A4500C84FB35957330B /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		7A0E8167BB9896ECDC2E7E02 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Palette.swift; sourceTree = "<group>"; };
+		83DCBB61E2354432EBB3B00A /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
+		9103E04A05D96925C07CF815 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
+		A561E57EE45536F7A99FE9EE /* EngineFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineFactory.swift; sourceTree = "<group>"; };
+		B144D9797C5BE1F4D250A616 /* GameController.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = GameController.framework; path = System/Library/Frameworks/GameController.framework; sourceTree = SDKROOT; };
+		B57032351995F6B481085BF9 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCalibrationRecorder.swift; sourceTree = "<group>"; };
+		B6B5857CFA041BC6FEF4FCC7 /* RoomWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomWorkspace.swift; sourceTree = "<group>"; };
+		BA6A4CFAB5F7AD168B0426CF /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
+		C01F1B2CEFCB19368FABB9C9 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		C113C841ACF84F3290B00843 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
+		D3F0830266FE835BB8597D24 /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
+		D76547BA9FB84EE345EFA457 /* ProjectSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSession.swift; sourceTree = "<group>"; };
+		D98083B14E66F02F485514FE /* CameraHeadTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraHeadTracker.swift; sourceTree = "<group>"; };
+		E69BCBB47F6CBD50988FF07F /* HRTFLibrarySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRTFLibrarySheet.swift; sourceTree = "<group>"; };
+		EB0EAE3B63E3898B5F4B45AF /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		FBF9DDF48B7EC3963031CABB /* HapticsWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HapticsWorkspace.swift; sourceTree = "<group>"; };
+		FD508AEA0330CF0CF6403E7E /* GameHostPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameHostPanel.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5B3DD3A667D1B08938C2714A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1D7077A9226CDC99D415B1E /* StudioKit in Frameworks */,
+				1133AF7E88347C3FF715D2DC /* StudioRender in Frameworks */,
+				E1230E2771DA101C4174943A /* CStudioBridge in Frameworks */,
+				1D498490B397CDA0A7CBC7E3 /* Accelerate.framework in Frameworks */,
+				35C27414791EC6DE425E1B29 /* AudioToolbox.framework in Frameworks */,
+				B0E32494333C37E30BB9A475 /* AVFoundation.framework in Frameworks */,
+				A51E4D74AF5B7D582A9C2B39 /* CoreAudio.framework in Frameworks */,
+				45AECF5CA411DA7C1DC56F86 /* CoreHaptics.framework in Frameworks */,
+				EFE0E72376CD95B57A623D9B /* CoreMedia.framework in Frameworks */,
+				2CA5E7709641454C6E0041D5 /* CoreVideo.framework in Frameworks */,
+				8D23C44E54D67577458E3D31 /* GameController.framework in Frameworks */,
+				B6B9D11CCA956C185C16807E /* Metal.framework in Frameworks */,
+				29CE12B5CB0324DDD94A3388 /* QuartzCore.framework in Frameworks */,
+				E74C30DB34FEBC66F1234CF1 /* Vision.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		392928B8E8EC0960AB60B7B5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1C9EBED460A53236416FCE52 /* MarathonSpatialStudio.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		59A3E8512CA555EA397C64E9 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				6901D5AE500F3DE5874EFAF3 /* Sounds */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		7DCE9D8DBA8B32C0B7A55EC7 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				3D99F41CFEDFB38E8AAF85E2 /* MarathonSpatialStudio */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		804B137751A2C46C9A9A599F /* Support */ = {
+			isa = PBXGroup;
+			children = (
+				6C2A7A4500C84FB35957330B /* AppIcon.icon */,
+			);
+			path = Support;
+			sourceTree = "<group>";
+		};
+		B2470E08E7015EF8990FDB48 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				C20862854BC5BDBFE1063DF5 /* MarathonSpatialStudio */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		B416711C6A9E79096891CD9F /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				BA6A4CFAB5F7AD168B0426CF /* Accelerate.framework */,
+				83DCBB61E2354432EBB3B00A /* AudioToolbox.framework */,
+				EB0EAE3B63E3898B5F4B45AF /* AVFoundation.framework */,
+				D3F0830266FE835BB8597D24 /* CoreAudio.framework */,
+				342D315460E321BEEE4D5A22 /* CoreHaptics.framework */,
+				C113C841ACF84F3290B00843 /* CoreMedia.framework */,
+				9103E04A05D96925C07CF815 /* CoreVideo.framework */,
+				B144D9797C5BE1F4D250A616 /* GameController.framework */,
+				0F23DD1221852BC197611072 /* Metal.framework */,
+				19A64C6E70A648538CA1B374 /* QuartzCore.framework */,
+				623F027BDFB31D37AE7692F3 /* Vision.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C20862854BC5BDBFE1063DF5 /* MarathonSpatialStudio */ = {
+			isa = PBXGroup;
+			children = (
+				4CDADCB049E344CA779DED37 /* ABCompareViews.swift */,
+				B57032351995F6B481085BF9 /* App.swift */,
+				2EDF88E2EDBAFA332068CC85 /* AppSoundOutput.swift */,
+				D98083B14E66F02F485514FE /* CameraHeadTracker.swift */,
+				11E7644428C72F9479B5D847 /* ControllerFeel.swift */,
+				A561E57EE45536F7A99FE9EE /* EngineFactory.swift */,
+				1F922EF9EAB83F83DA9ABEE1 /* ExportSheet.swift */,
+				FD508AEA0330CF0CF6403E7E /* GameHostPanel.swift */,
+				37FBD5621DDA8AAD01F1F998 /* HapticRenderBridge.swift */,
+				FBF9DDF48B7EC3963031CABB /* HapticsWorkspace.swift */,
+				0A7B2D7B03B18CB0AD48F9E9 /* HeadTracker.swift */,
+				2D2F1580060C53AD5C4E2091 /* HRTFFitSheet.swift */,
+				E69BCBB47F6CBD50988FF07F /* HRTFLibrarySheet.swift */,
+				1839E4BEE22F567B6E9B2444 /* InspectorView.swift */,
+				03CC3823811A6ACE5ED45033 /* LibraryEngine.swift */,
+				4ED60A896E3A64A64F9DE452 /* ListeningRoomViews.swift */,
+				0FB9C23E291D6FF4C37F9B9A /* ListeningSetupSheet.swift */,
+				B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */,
+				13DFFD14F04A0EEC8BE6B5A9 /* OutputInspector.swift */,
+				7A0E8167BB9896ECDC2E7E02 /* Palette.swift */,
+				51B0DAAA3D523758D6582289 /* PlaygroundView.swift */,
+				D76547BA9FB84EE345EFA457 /* ProjectSession.swift */,
+				223BEC7E4C7ED0A5804DEFF3 /* ProjectWindow.swift */,
+				B6B5857CFA041BC6FEF4FCC7 /* RoomWorkspace.swift */,
+				652464812B717F423C1F9749 /* SpeakerCalibrationViews.swift */,
+				C01F1B2CEFCB19368FABB9C9 /* Theme.swift */,
+			);
+			path = MarathonSpatialStudio;
+			sourceTree = "<group>";
+		};
+		F8FED6EE76864D809F989AA8 = {
+			isa = PBXGroup;
+			children = (
+				7DCE9D8DBA8B32C0B7A55EC7 /* Packages */,
+				59A3E8512CA555EA397C64E9 /* Resources */,
+				B2470E08E7015EF8990FDB48 /* Sources */,
+				804B137751A2C46C9A9A599F /* Support */,
+				B416711C6A9E79096891CD9F /* Frameworks */,
+				392928B8E8EC0960AB60B7B5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E5A2D300CE7111D118AE2EFB /* MarathonSpatialStudio */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F633744CE720A88258748D71 /* Build configuration list for PBXNativeTarget "MarathonSpatialStudio" */;
+			buildPhases = (
+				F91A9485CBA3E251BDC70408 /* Require the Marathon Spatial libraries */,
+				32BE71E3DEBAF02A8E3B5726 /* Sources */,
+				3C7D743598B37F308999CEFB /* Copy HRTF packs, licences and the acoustic tracer */,
+				AF3A81D99F93CF3502B957A9 /* Resources */,
+				5B3DD3A667D1B08938C2714A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MarathonSpatialStudio;
+			packageProductDependencies = (
+				72842497C0515ED9C9F2537D /* StudioKit */,
+				63ADFEFC5C96F95CD6D5B5B8 /* StudioRender */,
+				DE0F5C7D66CD9EAEF123C5DC /* CStudioBridge */,
+			);
+			productName = MarathonSpatialStudio;
+			productReference = 1C9EBED460A53236416FCE52 /* MarathonSpatialStudio.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B944B4E82D49B36C795C290B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					E5A2D300CE7111D118AE2EFB = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 50B3DC3C7E76F5FB35CCF3B7 /* Build configuration list for PBXProject "MarathonSpatialStudio" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = F8FED6EE76864D809F989AA8;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E58A4700E5FFD372D492F82F /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E5A2D300CE7111D118AE2EFB /* MarathonSpatialStudio */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AF3A81D99F93CF3502B957A9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				103C6F9331A29E158B6B5629 /* AppIcon.icon in Resources */,
+				D4FB8C48E2C2B9424C904085 /* Sounds in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		3C7D743598B37F308999CEFB /* Copy HRTF packs, licences and the acoustic tracer */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy HRTF packs, licences and the acoustic tracer";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\ndest=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nlib=\"$SRCROOT/../..\"\nmkdir -p \"$dest/HRTF\"\ncp \"$lib\"/data/hrtf/*.mshrtf \"$dest/HRTF/\" 2>/dev/null || echo \"note: no HRTF packs in data/hrtf; the app will offer the analytic sphere\"\ncp \"$lib\"/data/hrtf/bank/*.mshrtf \"$dest/HRTF/\" 2>/dev/null || true\ncp \"$lib/LICENSE\" \"$lib/NOTICE\" \"$lib/THIRD_PARTY_NOTICES.md\" \"$dest/\"\ncp \"$lib/third_party/libmysofa/LICENSE\" \"$dest/LICENSE.libmysofa\"\nrm -rf \"$dest/LICENSES\" && cp -R \"$lib/LICENSES\" \"$dest/LICENSES\"\nmetallib=\"$(find \"$MARATHON_SPATIAL_LIB_DIR\" -name acoustic_trace.metallib -print -quit 2>/dev/null || true)\"\nif [ -n \"$metallib\" ]; then cp \"$metallib\" \"$dest/acoustic_trace.metallib\"; else echo \"note: no acoustic_trace.metallib; reflections are traced on the CPU\"; fi\n";
+		};
+		F91A9485CBA3E251BDC70408 /* Require the Marathon Spatial libraries */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Require the Marathon Spatial libraries";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "missing=\"\"\nfor l in core mysofa physics acoustics haptics bass loudness haptic_mix contact_haptics precursor radio output; do\n  found=\"\"\n  for d in \"$MARATHON_SPATIAL_LIB_DIR\" \"$MARATHON_SPATIAL_LIB_DIR/lib\" \"$MARATHON_SPATIAL_LIB_DIR/src/physics\"; do\n    [ -f \"$d/libmarathon_spatial_$l.a\" ] && found=1\n  done\n  [ -n \"$found\" ] || missing=\"$missing libmarathon_spatial_$l.a\"\ndone\nif [ -n \"$missing\" ]; then\n  echo \"error: Not found in $MARATHON_SPATIAL_LIB_DIR:$missing. Build the library first (docs/BUILDING.md):\"\n  echo \"error:   cmake -S ../.. -B ../../build -G Ninja && cmake --build ../../build\"\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		32BE71E3DEBAF02A8E3B5726 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				341B61E2091011D6435E7EFF /* ABCompareViews.swift in Sources */,
+				3F726E2DDC184393C26F7217 /* App.swift in Sources */,
+				7DC8E77CA1C06390501B04DD /* AppSoundOutput.swift in Sources */,
+				0DF46A7A2A130A754619319A /* CameraHeadTracker.swift in Sources */,
+				EF01DA9F1C9945BAEBC16662 /* ControllerFeel.swift in Sources */,
+				C983068FA84885B53216481A /* EngineFactory.swift in Sources */,
+				8514817F868FF6EFFEC948F2 /* ExportSheet.swift in Sources */,
+				9DFDF5FED6DA70E3D4DAE725 /* GameHostPanel.swift in Sources */,
+				7F9055CD2082B06B908542FA /* HRTFFitSheet.swift in Sources */,
+				C14B2424147E01091D68AED3 /* HRTFLibrarySheet.swift in Sources */,
+				C11D690026BBB44F82D95F0D /* HapticRenderBridge.swift in Sources */,
+				1409014F8E32E654B4A4E514 /* HapticsWorkspace.swift in Sources */,
+				E73A6C32368851AEE338965B /* HeadTracker.swift in Sources */,
+				FEE4297E04B533FB4AFA6567 /* InspectorView.swift in Sources */,
+				A6A71A92054AC565A5A22A6B /* LibraryEngine.swift in Sources */,
+				5D4E2DDAFF9196B61644FCD1 /* ListeningRoomViews.swift in Sources */,
+				CFF59A1650E6F503046E5CBB /* ListeningSetupSheet.swift in Sources */,
+				8CA681F0435E16A7A1AC0D6C /* MicrophoneCalibrationRecorder.swift in Sources */,
+				48207EEDDFC9D600F90793CB /* OutputInspector.swift in Sources */,
+				26DBE3034F6686F506E10B4C /* Palette.swift in Sources */,
+				46AFFF1C41566D3F805933CF /* PlaygroundView.swift in Sources */,
+				F5BB44049AB2A30EE77858F2 /* ProjectSession.swift in Sources */,
+				E1DB22E4B1BEB2369CFCDF95 /* ProjectWindow.swift in Sources */,
+				08AC03AD0A2B4C4793B3B5DD /* RoomWorkspace.swift in Sources */,
+				B035B9967CD6C4911ADE4917 /* SpeakerCalibrationViews.swift in Sources */,
+				96B1BDC681F91F4CF6B69D11 /* Theme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		129A33C9A4774949427E323A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		15B653BA5437258F23275D64 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = MarathonSpatialStudio;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(MARATHON_SPATIAL_LIB_DIR) $(MARATHON_SPATIAL_LIB_DIR)/lib $(MARATHON_SPATIAL_LIB_DIR)/src/physics";
+				MARATHON_SPATIAL_LIB_DIR = "$(SRCROOT)/../../build";
+				OTHER_LDFLAGS = "$(inherited) -lmarathon_spatial_core -lmarathon_spatial_mysofa -lmarathon_spatial_physics -lmarathon_spatial_acoustics -lmarathon_spatial_haptics -lmarathon_spatial_bass -lmarathon_spatial_loudness -lmarathon_spatial_haptic_mix -lmarathon_spatial_contact_haptics -lmarathon_spatial_precursor -lmarathon_spatial_radio -lmarathon_spatial_output -lc++ -lz";
+				PRODUCT_BUNDLE_IDENTIFIER = org.marathonspatial.studio;
+				PRODUCT_NAME = "Marathon Spatial Studio";
+				SDKROOT = macosx;
+				STUDIO_TACTILE_CONDITION = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MARATHON_SPATIAL_LINKED $(STUDIO_TACTILE_CONDITION)";
+			};
+			name = Debug;
+		};
+		9D852C8CFF17D1D036D34A96 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = MarathonSpatialStudio;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(MARATHON_SPATIAL_LIB_DIR) $(MARATHON_SPATIAL_LIB_DIR)/lib $(MARATHON_SPATIAL_LIB_DIR)/src/physics";
+				MARATHON_SPATIAL_LIB_DIR = "$(SRCROOT)/../../build";
+				OTHER_LDFLAGS = "$(inherited) -lmarathon_spatial_core -lmarathon_spatial_mysofa -lmarathon_spatial_physics -lmarathon_spatial_acoustics -lmarathon_spatial_haptics -lmarathon_spatial_bass -lmarathon_spatial_loudness -lmarathon_spatial_haptic_mix -lmarathon_spatial_contact_haptics -lmarathon_spatial_precursor -lmarathon_spatial_radio -lmarathon_spatial_output -lc++ -lz";
+				PRODUCT_BUNDLE_IDENTIFIER = org.marathonspatial.studio;
+				PRODUCT_NAME = "Marathon Spatial Studio";
+				SDKROOT = macosx;
+				STUDIO_TACTILE_CONDITION = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MARATHON_SPATIAL_LINKED $(STUDIO_TACTILE_CONDITION)";
+			};
+			name = Release;
+		};
+		D63CEEED63C9039F9EA1357C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		50B3DC3C7E76F5FB35CCF3B7 /* Build configuration list for PBXProject "MarathonSpatialStudio" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				129A33C9A4774949427E323A /* Debug */,
+				D63CEEED63C9039F9EA1357C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F633744CE720A88258748D71 /* Build configuration list for PBXNativeTarget "MarathonSpatialStudio" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				15B653BA5437258F23275D64 /* Debug */,
+				9D852C8CFF17D1D036D34A96 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		E58A4700E5FFD372D492F82F /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		63ADFEFC5C96F95CD6D5B5B8 /* StudioRender */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StudioRender;
+		};
+		72842497C0515ED9C9F2537D /* StudioKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StudioKit;
+		};
+		DE0F5C7D66CD9EAEF123C5DC /* CStudioBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CStudioBridge;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B944B4E82D49B36C795C290B /* Project object */;
+}

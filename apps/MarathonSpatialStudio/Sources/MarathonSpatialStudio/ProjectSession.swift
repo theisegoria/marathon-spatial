@@ -73,6 +73,8 @@ enum SceneSelection: Hashable {
 @MainActor @Observable
 final class ProjectSession {
     let engine: SpatialEngine
+    /// The interface cues. This window holds them quiet while it plays or measures.
+    let sounds: AppSounds
 
     var workspace = Workspace.room
     var tool = EditTool.select
@@ -88,10 +90,17 @@ final class ProjectSession {
     var isEditingMaterials = false
     var isFittingHRTF = false
     var isSettingUpListening = false
-    var alert: String?
+    var isCalibratingSpeakers = false
+    var isBrowsingHRTF = false
+    /// A failure to show. Showing one is the one moment the error cue plays.
+    var alert: String? {
+        didSet { if alert != nil, oldValue == nil { sounds.play(.error) } }
+    }
 
     var hrtfSets: [HRTFSetInfo] = []
-    var isPlaying = false
+    var isPlaying = false {
+        didSet { sounds.hold(.transport, by: self, isPlaying) }
+    }
     var isRecordingStrikes = false
     var playhead = 0.0
     var meters = MeterFrame()
@@ -172,9 +181,15 @@ final class ProjectSession {
     private var pathLimit = 64
     private var seekTask: Task<Void, Never>?
 
-    init(engine: SpatialEngine = EngineFactory.make()) {
+    init(engine: SpatialEngine = EngineFactory.make(), sounds: AppSounds = .shared) {
         self.engine = engine
+        self.sounds = sounds
     }
+
+    isolated deinit { sounds.release(self) }
+
+    /// Holds every cue while a measurement or a head-tracker calibration runs in this window.
+    func holdSounds(_ reason: SoundHold, _ on: Bool) { sounds.hold(reason, by: self, on) }
 
     func start() async {
         hrtfSets = await engine.hrtfSets()
@@ -200,8 +215,9 @@ final class ProjectSession {
         if isPlaying { engine.update(ProjectCompiler.frame(project: project, time: playhead)) }
         if compareArmed, project != matchedProject { scheduleLevelMatch() }
         guard needsReconfigure(project) else { return }
-        // The limiter is fixed when an engine is created, so changing it rebuilds the engine and closes its output.
-        if isPlaying, let c = configuredProject, c.render.limiter != project.render.limiter { stop() }
+        // The limiter, decoder and ambisonic order are fixed when an engine is created, so changing one rebuilds the engine and closes its output.
+        if isPlaying, let c = configuredProject,
+           c.render.limiter != project.render.limiter || c.render.advancedSettings != project.render.advancedSettings { stop() }
         scheduleConfigure(project)
     }
 

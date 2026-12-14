@@ -716,6 +716,34 @@ void lateReverbBinauralCoherence() {
     check(std::fabs(lowOff) < 0.3, "without the stage the low band is not coherent");
     near(10 * std::log10(energy(onL) / energy(offL)), 0.0, 0.5, "left level unchanged, dB");
     near(10 * std::log10(energy(onR) / energy(offR)), 0.0, 0.5, "right level unchanged, dB");
+    // One coherence in every band: the crossovers must leave it there between the band centres too, and keep the level flat
+    // (each band through the allpass of every later crossover, so overlapping neighbours sum in phase).
+    const float flat[kCoherenceBands] = {0.6f, 0.6f, 0.6f, 0.6f, 0.6f, 0.6f};
+    std::vector<float> flatL, flatR;
+    run(flat, flatL, flatR);
+    const auto bandEnergy = [](const std::vector<float>& x, double hz) {
+        const double w = 2 * std::numbers::pi * hz / 48000, alpha = std::sin(w) / (2 * 2.0), a0 = 1 + alpha;
+        const double b0 = alpha / a0, b2 = -alpha / a0, a1 = -2 * std::cos(w) / a0, a2 = (1 - alpha) / a0;
+        double z[2]{}, e = 0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double y = b0 * x[i] + z[0];
+            z[0] = -a1 * y + z[1];
+            z[1] = b2 * x[i] - a2 * y;
+            if (i >= 24000) e += y * y;
+        }
+        return e;
+    };
+    double worstCoherence = 0, worstLevel = 0;
+    for (const double hz : {150.0, 200.0, 283.0, 400.0, 566.0, 800.0, 1131.0, 1600.0, 2263.0, 3200.0, 4525.0}) {
+        worstCoherence = std::max(worstCoherence, std::fabs(bandCoherence(flatL, flatR, hz) - 0.6));
+        const double level = 10 * std::log10((bandEnergy(flatL, hz) + bandEnergy(flatR, hz)) / (bandEnergy(offL, hz) + bandEnergy(offR, hz)));
+        worstLevel = std::max(worstLevel, std::fabs(level));
+    }
+    std::printf("  one coherence (0.6) in every band: worst error %.3f, worst level change %.2f dB, 150 Hz to 4.5 kHz\n", worstCoherence, worstLevel);
+    // 0.1 is the research target for a late field against its set (docs/research/SPATIAL_AUDIO_SOTA_2026_11_09.md, 6.3). What is left
+    // is the network's own spectrum: its two outputs differ by up to about 20 % in power at some frequencies, which moves the mix.
+    check(worstCoherence < 0.1, "a coherence set in every band holds between the band centres too, within 0.1");
+    check(worstLevel < 0.5, "and the level stays within 0.5 dB at every frequency (3.7 dB of ripple without the allpass compensation)");
 }
 
 void coupledReverbMatchesTheModes() {

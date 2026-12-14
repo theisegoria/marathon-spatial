@@ -4,6 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct InspectorView: View {
+    /// What the inspector asks for when nothing else decides its height. It scrolls; a window sizes itself by this.
+    static let idealHeight: CGFloat = 560
+
     @Binding var project: SpatialProject
     var session: ProjectSession
 
@@ -422,17 +425,25 @@ private struct RenderInspector: View {
                 Button("Save These Settings as Preset") { save() }
             }
             OutputChooser(selection: $project.render.output)
-            // A set picked by hand drops the record of a test that chose another.
-            Picker("HRTF set", selection: Binding(get: { project.render.hrtfSet }, set: { id in
-                project.render.hrtfSet = id
-                if project.render.hrtfFit?.winner != id { project.render.hrtfFit = nil }
-            })) {
-                Text("Library default").tag(String?.none)
-                ForEach(session.hrtfSets) { set in
-                    Text(set.name).tag(Optional(set.id))
+            LabeledContent("HRTF set") {
+                Button {
+                    session.isBrowsingHRTF = true
+                } label: {
+                    HStack(spacing: Theme.Space.half) {
+                        Text(hrtfName).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
+                .buttonStyle(.borderless)
+                .help("Browse every set, with its measurement and licence")
+                .accessibilityLabel("HRTF set, \(hrtfName)")
+                .accessibilityHint("Opens the HRTF library")
             }
             .disabled(!project.render.output.isBinaural)
+            .fileImporter(isPresented: Binding(get: { session.isImportingHRTF }, set: { session.isImportingHRTF = $0 }),
+                          allowedContentTypes: [UTType(filenameExtension: "sofa") ?? .data]) { result in
+                importHRTF(result)
+            }
             if project.render.output == .speakers3D {
                 LabeledContent("Speaker angle") {
                     HStack {
@@ -517,12 +528,6 @@ private struct RenderInspector: View {
                     }
                 }
             }
-            Button("Import SOFA File…") { session.isImportingHRTF = true }
-                .disabled(!session.engine.status.canRender)
-                .fileImporter(isPresented: Binding(get: { session.isImportingHRTF }, set: { session.isImportingHRTF = $0 }),
-                              allowedContentTypes: [UTType(filenameExtension: "sofa") ?? .data]) { result in
-                    importHRTF(result)
-                }
             if project.render.output == .binaural {
                 Text("Turn off your headphones' own spatial audio mode: this is already binaural.")
                     .font(.caption)
@@ -547,14 +552,22 @@ private struct RenderInspector: View {
                     .foregroundStyle(.secondary)
             }
             Toggle("Peak limiter", isOn: $project.render.limiter)
-            LabeledContent("Master") {
+            // The label keeps its width (it wrapped to "Mas-ter" in a narrow inspector).
+            HStack {
+                Text("Master").fixedSize()
                 Slider(value: $project.render.masterGainDB, in: -60...12, step: 0.5) { Text("Master") }
                     .labelsHidden()
                 Text("\(project.render.masterGainDB, format: .number.precision(.fractionLength(1))) dB").monospacedDigit().frame(width: 62, alignment: .trailing)
             }
             MetresField(label: "Timeline length", value: $project.timelineSeconds, unit: "s")
+            AdvancedRenderRows(advanced: $project.render.advancedSettings, output: project.render.output, isPlaying: session.isPlaying)
         }
         .task { userPresets = await store.load().renders }
+    }
+
+    private var hrtfName: String {
+        guard let id = project.render.hrtfSet else { return "Library default" }
+        return session.hrtfSets.first { $0.id == id }?.name ?? id
     }
 
     private func importHRTF(_ result: Result<URL, Error>) {
@@ -655,7 +668,9 @@ private struct SeatMeasureButton: View {
             Button(measuring ? "Measuring, hold still" : "Measure Where I Sit", systemImage: "camera.viewfinder") {
                 measuring = true
                 note = nil
+                session.holdSounds(.headTrackerCalibration, true)
                 Task {
+                    defer { session.holdSounds(.headTrackerCalibration, false) }
                     if let seat = await session.cameraTracker.measureSeat() {
                         project.render.crosstalkSettings.seatOffsetMetres = min(0.4, max(-0.4, seat.xMetres))
                         note = "Measured: \(seatText(seat.xMetres)). The camera is off again."
@@ -769,5 +784,41 @@ private struct HeadphoneEQRow: View {
             note = nil
             eq = HeadphoneEQ(name: url.deletingPathExtension().lastPathComponent, text: text)
         }
+    }
+}
+
+/// Engine choices most projects never touch, folded away: the ambisonic decoder and order. Either rebuilds the engine.
+struct AdvancedRenderRows: View {
+    @Binding var advanced: AdvancedRenderSettings
+    var output: OutputMode
+    var isPlaying: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup("Advanced", isExpanded: $expanded) {
+            Picker("Decoder", selection: $advanced.decoder) {
+                ForEach(BinauralDecoderChoice.allCases) { Text($0.title).tag($0) }
+            }
+            .help("How beds, reflections spread into the mix and reverb tails reach the ears. Direct sources are unaffected.")
+            Text(advanced.decoder.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Stepper(value: $advanced.ambisonicOrder, in: 1...7) {
+                LabeledContent("Ambisonic order", value: "\(advanced.ambisonicOrder)")
+            }
+            .help("The shared mix's order: higher keeps beds and reverb sharper and costs more. 3 is the default.")
+            Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !advanced.isDefault {
+                Button("Restore Defaults") { advanced = AdvancedRenderSettings() }
+                    .buttonStyle(.borderless)
+            }
+        }
+        .accessibilityHint("Decoder and ambisonic order")
+    }
+
+    private var caption: String {
+        var text = output.isBinaural ? "The decoder acts on headphone and 3D speaker output."
+            : "The decoder acts on headphone and 3D speaker output only; this output does not use it."
+        text += " Changing either rebuilds the engine"
+        text += isPlaying ? ", which stops playback." : "."
+        return text
     }
 }
