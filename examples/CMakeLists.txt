@@ -1,4 +1,4 @@
-# The examples render offline to WAV files. None of them links the live output library, so none can open a device.
+# The original examples are offline. Live examples require an explicit --play.
 # Add with add_subdirectory(examples) from the library's root.
 add_executable(struck_plate struck_plate.cpp)
 target_link_libraries(struck_plate PRIVATE marathon_spatial_physics)
@@ -11,4 +11,15 @@ if(TARGET marathon_spatial_core)
     endforeach()
     add_executable(spatial_impact spatial_impact.cpp)
     target_link_libraries(spatial_impact PRIVATE marathon_spatial_core marathon_spatial_physics)
+endif()
+
+if(TARGET marathon_spatial_output)
+    foreach(example IN ITEMS headphones_live desk_stereo_live discrete_sub_live)
+        add_executable(${example} live_profile.c)
+        set_target_properties(${example} PROPERTIES LINKER_LANGUAGE CXX)
+        target_link_libraries(${example} PRIVATE marathon_spatial_output)
+    endforeach()
+    target_compile_definitions(headphones_live PRIVATE EXAMPLE_PROFILE=MS_PROFILE_HEADPHONES)
+    target_compile_definitions(desk_stereo_live PRIVATE EXAMPLE_PROFILE=MS_PROFILE_DESK_STEREO)
+    target_compile_definitions(discrete_sub_live PRIVATE EXAMPLE_PROFILE=MS_PROFILE_DISCRETE_2_1)
 endif()

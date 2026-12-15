@@ -11,7 +11,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 1.3 Output | [Configured output](OUTPUT.md) adds recovery and conversion. Offline converter checks pass. Hardware transitions pending. |
 | 1.4 Profiles | Five profiles and incompatible-stage checks pass offline. Device verification pending. |
 | 1.5 Output processing | Studio uses the engine-owned output chain. Legacy standalone APIs remain available. |
-| 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Swift profiles, stage controls, configured output and tracking available. |
+| 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Swift controls, [three native live examples](../examples/README.md) and the PHASE probe build. No examples played. |
 | 1.7 Motion | Swift and Studio distinguish fresh motion from static listening. Prediction and filtering have synthetic tests. Sensor verification pending. |
 | 1.8 Hardware | CPU versus Metal parity passed on M5. Desk listening, route latency, seat and calibration pending. |
 | 1.9 M3 | [Profile matrix](PERFORMANCE.md) exercised on M5. Base M3 measurements and budgets pending. M5 timings apply only to the M5. |

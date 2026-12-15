@@ -75,7 +75,7 @@ cmake --build build
 build/examples/orbit_offline orbit.wav
 ```
 
-Then open `orbit.wav` in any player. The examples write files and never open an audio device themselves.
+Then open `orbit.wav` in any player. The file examples run offline. The three live examples require an explicit `--play`.
 
 The smallest use of the library:
 

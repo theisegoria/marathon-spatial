@@ -1,7 +1,6 @@
 # Examples
 
-Every example renders offline to a WAV file. None opens an audio device, so they are safe to run anywhere and you
-choose when to listen to the result.
+The four examples below render offline to WAV files. They cannot open an audio device.
 
 | Example | Shows |
 |---|---|
@@ -15,3 +14,17 @@ For sounds to try, generate the [demo content](../demo/PROVENANCE.md):
 ```sh
 python3 demo/synthesize_demo_content.py demo/generated --verify
 ```
+
+## Live output
+
+The three [live examples](live_profile.c) print the selected profile and exit without opening a device.
+Add `--play` to play six seconds of synthetic moving noise. Check the system route first.
+
+| Program in build/examples | Setup |
+|---|---|
+| headphones_live | Headphones with built-in immersive modes and extra system spatialization off |
+| desk_stereo_live | A centred desk listener with cancellation explicitly enabled |
+| discrete_sub_live | An independent hardware sub channel. Refuses a two-channel sub-out setup |
+
+The [PHASE example](../docs/PHASE.md) is a separate opt-in target. It compares a surround bed and
+per-source streams and cannot select a production backend.

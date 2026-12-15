@@ -1,5 +1,5 @@
 # The HRTF selection bank (Marathon Spatial frontier B1, research upgrade U2): every human subject of SADIE II v2-2
-# (Zenodo record 12092466, Apache-2.0, read 2026-11-28; see PROVENANCE.md). Cooked on demand by tools/vendor_hrtf.py --bank; not committed.
+# (Zenodo record 12092466, Apache-2.0, read 2026-11-28; see PROVENANCE.md). Cooked via tools/vendor_hrtf.py --bank and distributed via Git LFS.
 # Every head is full sphere (-90 to 90 degrees elevation): H3 to H9 at 2818 directions, H10 to H20 at 2114 (checked on the cooked packs).
 # id	archive	member (48 kHz, 24-bit, 256 taps)	sha256 of archive	Zenodo md5	directions	name	licence
 sadie2_h3	H3_HRIR_SOFA.zip	H3_HRIR_SOFA/H3_48K_24bit_256tap_FIR_SOFA.sofa	8f0b198245e872458313492879af77d0d3ef937eaedb141a9adbe1e69c26dbda	145826ddba3db973bec5340322b27909	2818	SADIE II H3 human subject	Apache-2.0, University of York
