@@ -15,7 +15,6 @@ Every archive is pinned by URL and SHA-256. Licences were read from the primary 
 Nothing here accepts a licence that needs an account or a click.
 """
 import argparse
-import array
 import hashlib
 import math
 import re
@@ -76,16 +75,24 @@ def mit_raw(archive, destination):
     pattern = re.compile(r"elev(-?\d+)/L-?\d+e(\d+)a\.wav$")
     left = {}
     with zipfile.ZipFile(archive) as z:
-        for name in z.namelist():
+        for name in sorted(z.namelist()):
             m = pattern.search(name)
             if not m:
                 continue
             with z.open(name) as member, wave.open(member) as w:
                 if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, 44100):
                     raise SystemExit(f"{name}: unexpected format")
-                samples = array.array("h", w.readframes(w.getnframes()))
-            left[(int(m.group(1)), int(m.group(2)))] = [s / 32768.0 for s in samples]
+                pcm = w.readframes(w.getnframes())
+                samples = struct.unpack("<" + "h" * (len(pcm) // 2), pcm)
+            key = (int(m.group(1)), int(m.group(2)))
+            if key in left:
+                raise SystemExit(f"duplicate measurement: {key}")
+            left[key] = [s / 32768.0 for s in samples]
+    if not left:
+        raise SystemExit("archive contains no matching measurements")
     taps = len(next(iter(left.values())))
+    if any(len(ir) != taps for ir in left.values()):
+        raise SystemExit("measurement tap counts differ")
     azimuths = {}
     for elevation, azimuth in left:
         azimuths.setdefault(elevation, []).append(azimuth)
@@ -100,8 +107,8 @@ def mit_raw(archive, destination):
     count = len(directions) // 3
     with open(destination, "wb") as f:
         f.write(struct.pack("<IIff", count, taps, 44100.0, 1.4))
-        f.write(array.array("f", directions).tobytes())
-        f.write(array.array("f", samples).tobytes())
+        f.write(struct.pack("<" + "f" * len(directions), *directions))
+        f.write(struct.pack("<" + "f" * len(samples), *samples))
     return count
 
 
@@ -116,7 +123,9 @@ def read_bank():
         if len(fields) != len(columns):
             raise SystemExit(f"bank.tsv: {len(fields)} fields in {line!r}")
         heads.append(dict(zip(columns, fields)))
-    return heads
+    if len({h["id"] for h in heads}) != len(heads):
+        raise SystemExit("bank.tsv: duplicate head id")
+    return sorted(heads, key=lambda h: h["id"])
 
 
 def cook_bank(args):

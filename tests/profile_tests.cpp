@@ -14,11 +14,12 @@ static void signal(void*, float* l, float* r, uint32_t n, uint64_t start) {
         r[i] = .5f * l[i];
     }
 }
-static std::vector<float> render(ms_output_profile_kind kind, unsigned chunk, bool effects) {
+static std::vector<float> render(ms_output_profile_kind kind, unsigned chunk, bool effects, ms_hrtf* head) {
     ms_engine_desc d;
     ms_engine_desc_default(&d);
     ms_engine* e = nullptr;
     assert(ms_engine_create(&d, &e) == MS_OK);
+    assert(ms_engine_set_hrtf(e, head) == MS_OK);
     ms_output_profile profile{};
     assert(ms_output_profile_init(kind, &profile) == MS_OK && profile.assumption);
     assert(!profile.crosstalk.enabled && !profile.virtual_bass.amount && !profile.dynamics.normalise);
@@ -70,11 +71,15 @@ static std::vector<float> render(ms_output_profile_kind kind, unsigned chunk, bo
     return result;
 }
 int main() {
+    // Vary only the render chunking. Separate sphere cooks can differ by rounding.
+    ms_hrtf* head{};
+    assert(ms_hrtf_create_sphere(.0875f, 48000, &head) == MS_OK);
     for (auto profile : {MS_PROFILE_HEADPHONES, MS_PROFILE_BUILT_IN, MS_PROFILE_DESK_STEREO,
                          MS_PROFILE_EXTERNAL_SUB, MS_PROFILE_DISCRETE_2_1}) {
-        const auto enabled = render(profile, 511, true);
-        assert(enabled == render(profile, 128, true));
-        assert(enabled != render(profile, 128, false));
+        const auto enabled = render(profile, 511, true, head);
+        assert(enabled == render(profile, 128, true, head));
+        assert(enabled != render(profile, 128, false, head));
     }
+    ms_hrtf_release(head);
     std::puts("Five profiles, stage guards, 2.1 mapping, effects, real-time safety and chunk invariance passed.");
 }

@@ -178,6 +178,9 @@ void ms_acoustics_tick(ms_acoustics* acoustics, float seconds);
 /* Reads the latest tick. taps must hold MS_MAX_REFLECTION_TAPS; empty slots have zero gain and slots keep their paths, as
    ms_source_set_reflections wants. Returns the count to pass on. */
 uint32_t ms_acoustics_source_taps(const ms_acoustics* acoustics, uint32_t source, ms_reflection_tap* taps);
+/* Same path slots and delay limits as source_taps, retaining all eight material
+   bands for ms_source_set_reflections_octave. taps holds MS_MAX_REFLECTION_TAPS. */
+uint32_t ms_acoustics_source_taps_octave(const ms_acoustics* acoustics, uint32_t source, ms_reflection_tap_octave* taps);
 void ms_acoustics_source_view_get(const ms_acoustics* acoustics, uint32_t source, ms_acoustic_source_view* view);
 /* paths must hold MS_ACOUSTIC_MAX_PORTAL_PATHS. */
 void ms_acoustics_source_portal_paths(const ms_acoustics* acoustics, uint32_t source, ms_acoustic_portal_path* paths);

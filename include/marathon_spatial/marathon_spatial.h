@@ -187,6 +187,15 @@ typedef struct ms_engine_desc {
 } ms_engine_desc;
 
 void ms_engine_desc_default(ms_engine_desc* desc);
+typedef enum ms_air_absorption_quality {
+    MS_AIR_ABSORPTION_LEGACY = 0,
+    MS_AIR_ABSORPTION_FULL_BAND = 1
+} ms_air_absorption_quality;
+/* Opt-in 256-tap minimum-phase ISO air filter, effective distance capped at 256 m.
+   Designs an immutable bank on this control-thread call; publish with ms_engine_commit.
+   Legacy is the default. Full-band adds convolution cost per active spatial source.
+   Does not filter pre-path sends/reflections, or pan-only sources. */
+ms_status ms_engine_set_air_absorption_quality(ms_engine* engine, ms_air_absorption_quality quality);
 ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine);
 void ms_engine_destroy(ms_engine* engine);
 const char* ms_status_string(ms_status status);
@@ -388,6 +397,15 @@ typedef struct ms_reflection_tap {
     float gain[3];              /* Linear, low (below 400 Hz), mid, high (above 2500 Hz). */
 } ms_reflection_tap;
 
+/* Opt-in octave-band reflections, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000 Hz.
+   The outer bands include frequencies outside those centres. */
+#define MS_REFLECTION_OCTAVE_BANDS 8u
+typedef struct ms_reflection_tap_octave {
+    float delay_seconds;
+    ms_vec3 direction;
+    float gain[MS_REFLECTION_OCTAVE_BANDS];
+} ms_reflection_tap_octave;
+
 typedef struct ms_source_params {
     ms_vec3 position;
     ms_vec3 velocity;           /* m/s, for Doppler only. */
@@ -451,6 +469,12 @@ ms_status ms_source_seek(ms_engine* engine, ms_source source, double frame);
    band-split delay lines, so a ray tracer can publish many per source. A slot index keeps its path: delay and gain glide
    from the old value, so a path that persists must stay in its slot. Direct voices only. Published at the next commit. */
 ms_status ms_source_set_reflections(ms_engine* engine, ms_source source, const ms_reflection_tap* taps, uint32_t count);
+/* Opt-in octave reflections for every spatial source, including shared-mix voices.
+   First use allocates bounded delay memory for this source on the control thread;
+   subsequent calls reuse it until engine destruction. No render allocation. An
+   ambisonic order >=1 is required. NULL/count 0 fades taps out; the legacy setter
+   restores legacy three-band/direct-voice behavior. Gains/delays must be finite. */
+ms_status ms_source_set_reflections_octave(ms_engine* engine, ms_source source, const ms_reflection_tap_octave* taps, uint32_t count);
 
 typedef struct ms_source_state {
     uint32_t playing;           /* Includes the filter tail after the content ends. */

@@ -226,7 +226,14 @@ Complex speakerPlantFactor(const SpeakerPlant& plant, int speaker, double hz) {
 
 std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, float rate, std::uint32_t B, double c, const hrtf::HrtfSet* set,
                                                  const SpeakerPlant* speakers) {
+    return designCrosstalkWithDelay(p, rate, B, c, 0, set, speakers);
+}
+
+std::unique_ptr<CrosstalkFilter> designCrosstalkWithDelay(const ms_crosstalk_params& p, float rate, std::uint32_t B,
+    double c, std::uint32_t modelingDelayFrames, const hrtf::HrtfSet* set, const SpeakerPlant* speakers) {
     if (!valid(p) || !(rate > 0.0f) || B == 0) return nullptr;
+    const unsigned taps = rate > 64000.0f ? 4096 : 2048;
+    if (modelingDelayFrames > taps / 4) return nullptr;
     if (speakers && !speakers->on) speakers = nullptr;
     if (set && (set->sampleRate != rate || set->directions < 4 || set->taps == 0)) set = nullptr;
     auto f = std::make_unique<CrosstalkFilter>();
@@ -235,7 +242,7 @@ std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& p, f
     f->partitions = (f->taps + B - 1) / B;
     // The modelling delay. The regularised inverse rings on both sides of its main tap, longest in the bass, where the two ears' paths differ
     // least; an eighth of the filter, 5.3 ms at 48 kHz, holds that ringing, where a sixteenth gives up about 7 dB of cancellation.
-    f->latencyFrames = f->taps / 8;
+    f->latencyFrames = modelingDelayFrames ? modelingDelayFrames : f->taps / 8;
 
     f->fadeBlocks = std::max(1u, p.crossfade_blocks);
 

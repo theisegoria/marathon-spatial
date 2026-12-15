@@ -112,3 +112,16 @@ sustains 15% of its 64.8 GFLOP/s peak, an assumption and not a measurement.
 - Reflection gains are three bands, and a reflection only exists on a source holding a direct voice.
 - Air absorption is two shelves fitted to the ISO curve, so it drifts at very long range.
 - The rigid-sphere near-field model is applied to every set, whatever head was measured.
+
+## Optional higher-resolution paths
+
+The defaults above describe the legacy renderer. For an eight-band reflection path, read
+`ms_acoustics_source_taps_octave` and publish its results with `ms_source_set_reflections_octave`.
+Each band corresponds to the material's octave centre from 62.5 Hz to 8 kHz. Each opted-in
+source keeps its own history, including when it loses a direct voice. The first update
+allocates roughly 256 KiB of delay storage per source slot on the control thread. A count of
+zero fades the taps. The legacy setter restores the three-band path. Keep an ambisonic mix enabled.
+Measure the additional crossover and delay cost in the intended scene before deploying it.
+
+See [full-band air absorption](AIR.md), [late-field tests](LATE_FIELD.md) and [near-field and
+speaker experiments](FIT.md) for the measured domains and limitations of these options.

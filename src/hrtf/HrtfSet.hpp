@@ -32,6 +32,7 @@ struct BuildOptions {
     std::uint32_t taps{};
     bool diffuseFieldEq{true};
     float headRadius{};  // 0 estimates.
+    bool robustHeadRadiusFit{false}; // Opt-in multi-direction ITD fit; explicit headRadius still wins.
 };
 
 struct NearFieldEntry {
@@ -92,6 +93,15 @@ private:
     };
     std::vector<CachedDecoder> decoders_;
 };
+
+struct HeadRadiusFit {
+    float radius{}; // 0 when evidence is insufficient; does not silently substitute a population average.
+    float medianAbsoluteDeviation{};
+    std::uint32_t acceptedDirections{};
+};
+// Robust Woodworth fit from horizontal, non-frontal onset ITDs. Off the render thread.
+// Requires >=8 plausible measurements spanning both sides; valid range 0.06..0.12 m.
+HeadRadiusFit fitHeadRadiusFromItd(const HrtfSet& set);
 
 std::unique_ptr<HrtfSet> buildSet(const RawHrirSet& raw, const BuildOptions& options);
 std::unique_ptr<HrtfSet> buildSphereSet(float headRadius, float sampleRate);

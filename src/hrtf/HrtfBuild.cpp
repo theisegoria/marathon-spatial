@@ -237,8 +237,44 @@ std::unique_ptr<HrtfSet> buildSet(const RawHrirSet& raw, const BuildOptions& opt
     set->headRadius = options.headRadius > 0
                           ? options.headRadius
                           : std::clamp(static_cast<float>(widest / rate * kSpeedOfSound / (M_PI_2 + 1.0)), 0.06f, 0.12f);
+    if (options.headRadius <= 0 && options.robustHeadRadiusFit) {
+        const auto fit = fitHeadRadiusFromItd(*set);
+        if (fit.radius > 0) set->headRadius = fit.radius;
+    }
     set->finalize();
     return set;
+}
+
+HeadRadiusFit fitHeadRadiusFromItd(const HrtfSet& set) {
+    HeadRadiusFit result{};
+    if (!std::isfinite(set.sampleRate) || set.sampleRate <= 0 || set.directions < 8) return result;
+    std::vector<float> radii;
+    unsigned left = 0, right = 0;
+    for (unsigned d = 0; d < set.directions; ++d) {
+        const float* v = set.dirs.data() + d * 3;
+        const double norm = std::sqrt(double(v[0])*v[0] + double(v[1])*v[1] + double(v[2])*v[2]);
+        if (!std::isfinite(norm) || norm < 1e-6 || std::abs(v[1]) / norm > std::sin(20 * M_PI / 180)) continue;
+        const double horizontal = std::hypot(v[0], v[2]);
+        const double angle = std::asin(std::clamp(std::abs(v[0]) / horizontal, 0.0, 1.0));
+        if (angle < 20 * M_PI / 180) continue;
+        const double itd = std::abs(set.delays[d*2] - set.delays[d*2+1]) / set.sampleRate;
+        const double radius = itd * kSpeedOfSound / (angle + std::sin(angle));
+        if (!std::isfinite(radius) || radius < .06 || radius > .12) continue;
+        radii.push_back(float(radius));
+        if (v[0] < 0) ++left; else ++right;
+    }
+    result.acceptedDirections = unsigned(radii.size());
+    if (radii.size() < 8 || left < 3 || right < 3) return result;
+    const auto median = [](std::vector<float> values) {
+        std::sort(values.begin(), values.end());
+        return .5f * (values[(values.size()-1)/2] + values[values.size()/2]);
+    };
+    result.radius = median(radii);
+    for (float& value : radii) value = std::abs(value - result.radius);
+    result.medianAbsoluteDeviation = median(radii);
+    // A poor spherical fit should not alter a cook merely because the option was selected.
+    if (result.medianAbsoluteDeviation > .012f) result.radius = 0;
+    return result;
 }
 
 std::unique_ptr<HrtfSet> resampleSet(const HrtfSet& in, float sampleRate) {

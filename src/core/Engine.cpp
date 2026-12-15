@@ -133,6 +133,7 @@ namespace {
 bool startCrosstalkSlow(ms_engine& e, const CrosstalkFilter* incoming);
 
 void clearBiquads(RenderSource& s) {
+    s.fullBandAir.reset();
     for (Biquad& q : s.stages) q = Biquad{};
     for (float& v : s.stageValue) v = NAN;
 }
@@ -150,6 +151,7 @@ void resetSource(RenderSource& s) {
     s.primed = false;
     s.gain = 0.0f;
     s.dryGain = 0.0f;
+    s.octaveReflections = nullptr;
     s.rate = 1.0f;
     s.pan[0] = s.pan[1] = 0.0f;
     s.pullFill = 0;
@@ -720,6 +722,112 @@ void renderReflections(ms_engine& e, HrtfVoice& v, const SourceSnapshot& snap, c
     v.bandWrite = (v.bandWrite + B) & (kReflectionFrames - 1);
 }
 
+void renderOctaveReflections(ms_engine &e, RenderSource &source, const SourceSnapshot &snap, const float *dry, float product) {
+    auto *state = snap.octaveReflectionState;
+    if (!state) {
+        source.octaveReflections = nullptr;
+        return;
+    }
+    if (source.octaveReflections != state) {
+        std::fill_n(state->history.data(), 8ull * kReflectionFrames, 0.f);
+        state->write = 0;
+        for (auto &tap : state->taps)
+            tap = {};
+        for (auto &pair : state->low)
+            for (auto &q : pair)
+                q.clear();
+        for (auto &pair : state->high)
+            for (auto &q : pair)
+                q.clear();
+        for (auto &q : state->allpass)
+            q.clear();
+        source.octaveReflections = state;
+    }
+    bool active = snap.octaveReflectionCount > 0;
+    for (const auto &tap : state->taps)
+        active = active || tap.active;
+    if (!active)
+        return;
+    const unsigned B = e.B;
+    const auto section = [](Biquad &q, float x) {
+        q.process(&x, 1);
+        return x;
+    };
+    for (unsigned t = 0; t < B; ++t) {
+        float rest = dry[t];
+        unsigned compensation = 0;
+        const unsigned at = (state->write + t) & (kReflectionFrames - 1);
+        for (unsigned k = 0; k < 7; ++k) {
+            float low = section(state->low[k][1], section(state->low[k][0], rest));
+            rest = section(state->high[k][1], section(state->high[k][0], rest));
+            for (unsigned j = k + 1; j < 7; ++j)
+                low = section(state->allpass[compensation++], low);
+            state->history[std::size_t(k) * kReflectionFrames + at] = low;
+        }
+        state->history[7ull * kReflectionFrames + at] = rest;
+    }
+    e.opReal += 245ull * B; // 28 crossover and 21 phase-compensation biquads.
+    const unsigned order = std::min(e.desc.ambisonic_order, kReflectionOrder), channels = (order + 1) * (order + 1);
+    const float invB = 1.f / B;
+    float *mixed = e.scratch.data();
+    for (unsigned i = 0; i < MS_MAX_REFLECTION_TAPS; ++i) {
+        auto &tap = state->taps[i];
+        const bool used = i < snap.octaveReflectionCount;
+        if (!used && !tap.active)
+            continue;
+        float target[8]{}, encode[16]{};
+        float delay = tap.delay;
+        if (used) {
+            const auto &input = snap.octaveReflections[i];
+            for (unsigned b = 0; b < 8; ++b)
+                target[b] = input.gain[b] * product;
+            delay = std::clamp(input.delay_seconds * e.rate, 1.f, float(kReflectionFrames - B - 8));
+            const Vec3 world = normalized(Vec3(input.direction));
+            const Vec3 rel{dot(world, e.right), dot(world, e.up), dot(world, e.back)};
+            encodeDirection(headToAmbisonic(rotate(e.headFrom, rel)), order, encode);
+        } else
+            std::copy_n(tap.encode, 16, encode);
+        if (!tap.active) {
+            tap.delay = delay;
+            std::copy_n(encode, 16, tap.encode);
+            std::fill_n(tap.gain, 8, 0.f);
+            tap.active = true;
+        }
+        for (unsigned t = 0; t < B; ++t) {
+            const float progress = float(t) * invB, d = tap.delay + (delay - tap.delay) * progress;
+            const float whole = std::ceil(d), fraction = whole - d;
+            const unsigned a = (state->write + t + kReflectionFrames - unsigned(whole)) & (kReflectionFrames - 1),
+                           b = (a + 1) & (kReflectionFrames - 1);
+            float sum = 0;
+            for (unsigned k = 0; k < 8; ++k) {
+                const float *line = state->history.data() + std::size_t(k) * kReflectionFrames;
+                sum += (tap.gain[k] + (target[k] - tap.gain[k]) * progress) * (line[a] + fraction * (line[b] - line[a]));
+            }
+            mixed[t] = sum;
+        }
+        float peak = 0;
+        vDSP_maxmgv(mixed, 1, &peak, B);
+        if (!finiteBlock(mixed, B) || peak > kMaxTapLevel) {
+            std::fill_n(mixed, B, 0.f);
+            std::fill_n(target, 8, 0.f);
+            e.stats.faults.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (unsigned c = 0; c < channels; ++c) {
+            float *mix = e.shMix.data() + std::size_t(c) * B;
+            for (unsigned t = 0; t < B; ++t)
+                mix[t] += mixed[t] * (tap.encode[c] + (encode[c] - tap.encode[c]) * float(t) * invB);
+        }
+        tap.delay = delay;
+        std::copy_n(target, 8, tap.gain);
+        std::copy_n(encode, 16, tap.encode);
+        if (!used)
+            tap.active = false;
+        e.opReal += (24ull + channels) * B;
+    }
+    state->write = (state->write + B) & (kReflectionFrames - 1);
+    e.shActiveBlocks=mixHoldBlocks(e);
+}
+
 void renderDirect(ms_engine& e, RenderSource& s, const SourceSnapshot& snap, const float* mono, float mixFrom, float mixTo, float distance, Vec3 direction) {
     const std::uint32_t B = e.B;
     HrtfVoice& v = *s.voice;
@@ -1008,7 +1116,7 @@ void renderSource(ms_engine& e, std::uint32_t index) {
         directivity = std::pow(pattern, std::max(p.directivity_sharpness, 0.0f));
         rearAmount = 0.5f * (1.0f - cosine);
     }
-    if (p.air_absorption > 0.0f && p.mode != MS_SPATIAL_PAN) {
+    if (!e.stages.airBank && p.air_absorption > 0.0f && p.mode != MS_SPATIAL_PAN) {
         const float amount = p.air_absorption * distance;
         const float shelf1 = -e.airTable[0] * amount, shelf2 = -e.airTable[1] * amount;
         updateStage(s, RenderSource::Air1, shelf1, 0.05f, [&] { return shelf1 < -0.02f ? designHighShelf(kAirShelfHz[0], shelf1, rate) : Biquad{}; });
@@ -1020,6 +1128,10 @@ void renderSource(ms_engine& e, std::uint32_t index) {
     const float rearDb = rearAmount * p.directivity_hf_db;
     updateStage(s, RenderSource::Rear, rearDb, 0.05f, [&] { return rearDb != 0.0f ? designHighShelf(2000.0f, rearDb, rate) : Biquad{}; });
     processStages(e, s, mono);
+    if (e.stages.airBank && p.air_absorption > 0.0f && p.mode != MS_SPATIAL_PAN) {
+        s.fullBandAir.process(*e.stages.airBank, p.air_absorption * distance, mono, B);
+        e.opReal += std::uint64_t(B) * AirAbsorptionBank::taps;
+    } else if (s.fullBandAir.ready) s.fullBandAir.reset();
 
     const float distanceFactor = p.mode == MS_SPATIAL_PAN ? 1.0f : distanceGain(p, distance);
     float gainTo = std::max(p.gain * distanceFactor * directivity, 0.0f);
@@ -1053,6 +1165,10 @@ void renderSource(ms_engine& e, std::uint32_t index) {
     }
 
     const std::uint32_t busIndex = std::min<std::uint32_t>(p.bus ? (p.bus & 0xffffu) - 1 : 0, e.desc.max_buses - 1);
+    // Independent source-owned octave path: direct-voice promotion/demotion never
+    // drops its reflections or changes their gain. Legacy taps remain voice-owned.
+    if (p.mode != MS_SPATIAL_PAN && (snap.octaveReflectionState || s.octaveReflections))
+        renderOctaveReflections(e, s, snap, dry, e.busProduct[busIndex]);
     // Source extent. A point source, the default, skips all of it and renders exactly as it always has.
     const bool canSpread = p.mode != MS_SPATIAL_PAN && e.C > 0;
     if (!canSpread) {
@@ -1129,7 +1245,9 @@ void renderSource(ms_engine& e, std::uint32_t index) {
     bool ending = s.contentEnded || s.state == RenderSource::State::Stopping;
     if (ending && s.state != RenderSource::State::Tail) {
         s.state = RenderSource::State::Tail;
-        bool anyTap = snap.reflectionCount > 0;
+        bool anyTap = snap.reflectionCount > 0 || snap.octaveReflectionCount > 0;
+        if (s.octaveReflections)
+            for (const auto& tap : s.octaveReflections->taps) anyTap = anyTap || tap.active;
         if (s.voice)
             for (const HrtfVoice::Tap& t : s.voice->taps) anyTap = anyTap || t.active;
         s.tailBlocks = e.maxPartitions + (kDelayFrames + B - 1) / B + (anyTap ? kReflectionFrames / B : 0);

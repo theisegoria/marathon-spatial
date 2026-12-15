@@ -13,6 +13,7 @@
 #include "Ambisonics.hpp"
 #include "Common.hpp"
 #include "Dsp.hpp"
+#include "AirAbsorption.hpp"
 #include "Crosstalk.hpp"
 #include "Fft.hpp"
 #include "HeadLatency.hpp"
@@ -30,10 +31,22 @@ struct BufferObject {
     std::uint32_t channels{};
 };
 
+// Allocated lazily on the control side, retained per source slot for engine life.
+// Only the render thread changes delay/filter state after publication.
+struct OctaveReflectionState {
+    Aligned<float> history;
+    Biquad low[7][2], high[7][2], allpass[21];
+    std::uint32_t write{};
+    struct Tap { float delay{}, gain[8]{}, encode[16]{}; bool active{}; } taps[MS_MAX_REFLECTION_TAPS];
+};
+
 struct SourceSnapshot {
     ms_source_params params;
     std::uint32_t reflectionCount;
     ms_reflection_tap reflections[MS_MAX_REFLECTION_TAPS];
+    std::uint32_t octaveReflectionCount{};
+    ms_reflection_tap_octave octaveReflections[MS_MAX_REFLECTION_TAPS]{};
+    OctaveReflectionState* octaveReflectionState{};
 };
 struct BedSnapshot {
     Quat orientation;
@@ -45,6 +58,7 @@ struct BusSnapshot {
     float gain, highpass, lowpass;
 };
 struct OutputStages {
+    const AirAbsorptionBank* airBank{};
     ms_output_profile_kind target{};
     std::uint32_t stereoBus{};
     bool floor{}, compensation{};
@@ -131,6 +145,7 @@ struct RenderSource {
     Vec3 smoothed;
     Vec3 smoothedDirection;
     float gain;
+    OctaveReflectionState* octaveReflections{};
     float dryGain;             // What the reflections hear: follows params.gain, and falls to zero on a stop.
     float rate;
     float pan[2];              // Last equal-power gains, MS_SPATIAL_PAN
@@ -144,6 +159,7 @@ struct RenderSource {
     enum Stage { HighPass, LowPass, EqLow, EqMid, EqHigh, Air1, Air2, Rear, StageCount };
     Biquad stages[StageCount];
     float stageValue[StageCount];
+    AirAbsorptionState fullBandAir;
     HrtfVoice* voice;
     std::uint32_t voiceDrain;  // Blocks a demoted voice still rings out: filter tail, ear delay and reflection delay lines.
     float directMix;
@@ -295,6 +311,7 @@ struct ms_engine {
     mspatial::core::Aligned<mspatial::core::HrtfVoice> voices;
     mspatial::core::Aligned<std::uint32_t> freeVoices;
     std::uint32_t freeVoiceCount{};
+    std::vector<std::unique_ptr<mspatial::core::OctaveReflectionState>> octaveReflectionMemory;
     mspatial::core::Aligned<float> extentMemory;
     mspatial::core::Aligned<float> voiceMemory, pullMemory, busMemory, scratch, shMix, shInput, shFdlRe, shFdlIm;
     mspatial::core::Aligned<float> crossfadeRamp;
@@ -351,6 +368,7 @@ struct ms_engine {
     mspatial::core::Aligned<float> subMix;
     float limiterGain{1.0f};
     float airTable[2]{};   // Shelf gains in dB per metre
+    std::unique_ptr<mspatial::core::AirAbsorptionBank> fullBandAirBank; // Immutable, retained to engine destruction.
     std::uint64_t opForward{}, opInverse{}, opSpectrum{}, opReal{}, opUpdates{};
     mspatial::core::Quat headFrom;
     // Head latency, render side: the last pose read, the timing given for the next render call, and the current call's timing:

@@ -67,6 +67,11 @@ void crosstalkPlant(const ms_crosstalk_params& params, double hz, double speedOf
 // spherical head. nullptr for parameters out of range.
 std::unique_ptr<CrosstalkFilter> designCrosstalk(const ms_crosstalk_params& params, float rate, std::uint32_t blockFrames, double speedOfSound,
                                                  const hrtf::HrtfSet* set = nullptr, const SpeakerPlant* speakers = nullptr);
+// Experimental off-thread design for measured latency/separation studies. Zero preserves the legacy delay.
+// Explicit delay must be in 1..taps/4. Does not alter regularization, volume, head pose or engine defaults.
+std::unique_ptr<CrosstalkFilter> designCrosstalkWithDelay(const ms_crosstalk_params& params, float rate,
+    std::uint32_t blockFrames, double speedOfSound, std::uint32_t modelingDelayFrames,
+    const hrtf::HrtfSet* set = nullptr, const SpeakerPlant* speakers = nullptr);
 // The measured plant at a frequency, normalised as crosstalkPlant is, for tests.
 void crosstalkPlantMeasured(const ms_crosstalk_params& params, const hrtf::HrtfSet& set, double hz, double speedOfSound, std::complex<double> out[2][2]);
 

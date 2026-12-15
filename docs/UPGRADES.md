@@ -17,8 +17,8 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 1.9 M3 | [Profile matrix](PERFORMANCE.md) exercised on M5. Base M3 measurements and budgets pending. M5 timings apply only to the M5. |
 | 2.1–2.2 Late field | [Opt-in diffuse tail and convolution decoder](LATE_FIELD.md) meet the third-octave target in three offline fixtures. Listening pending. |
 | 2.3 Workers | Requires base M3 baseline before parallel scheduling. |
-| 2.4–2.7 Propagation | Shared reflections, near field, air loss and speaker cancellation under evaluation. |
-| 2.8 HRTF tools | Verify independent builds against pinned inputs before replacing assets. |
+| 2.4–2.7 Propagation | [Eight-band shared reflections](CORE.md), [air filtering](AIR.md) and [fit experiments](FIT.md) tested offline. Shorter cancellation lost separation. |
+| 2.8 HRTF tools | [Deterministic fixture](HRTF_REPRODUCIBILITY.md) passes two pinned builds. Full archive recook pending. No shipped pack changed. |
 | 3.1–3.3 Personalization and comparison | [Blind trials and acoustic comparison kit](BENCHMARK_LISTENING.md) available. Listener results, cleared EQ profiles and matched external renders pending. |
 | 3.4 Camera orientation | Deferred for freedom-to-operate review. Speaker steering remains position-only. |
 | 3.5 Built-in speakers | Requires measurements for each supported Mac model. |

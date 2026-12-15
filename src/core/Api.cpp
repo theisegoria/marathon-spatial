@@ -302,6 +302,17 @@ ms_status ms_engine_apply_output_profile(ms_engine* e, const ms_output_profile* 
     return ms_engine_set_dynamics(e, &p->dynamics);
 }
 
+ms_status ms_engine_set_air_absorption_quality(ms_engine* e, ms_air_absorption_quality quality) {
+    if (!e || (quality != MS_AIR_ABSORPTION_LEGACY && quality != MS_AIR_ABSORPTION_FULL_BAND)) return MS_ERR_INVALID_ARGUMENT;
+    Guard guard(e);
+    if (quality == MS_AIR_ABSORPTION_LEGACY) { e->workStages.airBank = nullptr; return MS_OK; }
+    try {
+        if (!e->fullBandAirBank) e->fullBandAirBank = std::make_unique<AirAbsorptionBank>(e->rate, e->desc.air_temperature_c, e->desc.air_humidity_percent);
+        e->workStages.airBank = e->fullBandAirBank.get();
+        return MS_OK;
+    } catch (const std::bad_alloc&) { return MS_ERR_OUT_OF_MEMORY; }
+}
+
 ms_status ms_engine_set_virtualizer(ms_engine* e, ms_bus bus, const ms_virtualizer_params* p) {
     if (!e) return MS_ERR_INVALID_ARGUMENT;
     Guard guard(e);
@@ -604,6 +615,7 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
         e.published.reset(d.max_sources);
 
         e.sources.reset(d.max_sources);
+        e.octaveReflectionMemory.resize(d.max_sources);
         e.beds.reset(std::max(d.max_beds, 1u));
         e.buses.reset(d.max_buses);
         e.ranking.reset(d.max_sources);
@@ -1090,6 +1102,8 @@ ms_status ms_source_create(ms_engine* engine, ms_source* source) {
     const std::uint32_t index = (id & kIndexMask) - 1;
     ms_source_params_default(&e.workSources[index].params);
     e.workSources[index].reflectionCount = 0;
+    e.workSources[index].octaveReflectionCount = 0;
+    e.workSources[index].octaveReflectionState = nullptr;
     e.highestSource = std::max(e.highestSource, index + 1);
     queue(e, CommandType::SourceReset, index);
     *source = id;
@@ -1182,6 +1196,44 @@ ms_status ms_source_set_reflections(ms_engine* engine, ms_source source, const m
     MS_SOURCE_INDEX();
     std::copy(taps, taps + count, e.workSources[index].reflections);
     e.workSources[index].reflectionCount = count;
+    e.workSources[index].octaveReflectionCount = 0;
+    e.workSources[index].octaveReflectionState = nullptr;
+    return MS_OK;
+}
+
+ms_status ms_source_set_reflections_octave(ms_engine* engine, ms_source source, const ms_reflection_tap_octave* taps, uint32_t count) {
+    if (count > MS_MAX_REFLECTION_TAPS || (count && !taps)) return MS_ERR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!std::isfinite(taps[i].delay_seconds) || taps[i].delay_seconds < 0.f || !finite(taps[i].direction)) return MS_ERR_INVALID_ARGUMENT;
+        for (float gain : taps[i].gain) if (!std::isfinite(gain)) return MS_ERR_INVALID_ARGUMENT;
+    }
+    MS_SOURCE_INDEX();
+    if (!e.C) return MS_ERR_INVALID_ARGUMENT;
+    if (!e.octaveReflectionMemory[index]) {
+        try {
+            auto state = std::make_unique<OctaveReflectionState>();
+            state->history.reset(8ull * kReflectionFrames);
+            unsigned compensation = 0;
+            for (unsigned k = 0; k < 7; ++k) {
+                const float hz = std::min(62.5f * std::pow(2.f, float(k) + .5f), .45f * e.rate);
+                for (unsigned stage = 0; stage < 2; ++stage) {
+                    state->low[k][stage] = designLowpass(hz, .70710678f, e.rate);
+                    state->high[k][stage] = designHighpass(hz, .70710678f, e.rate);
+                }
+                for (unsigned j = k + 1; j < 7; ++j) {
+                    const float f = std::min(62.5f * std::pow(2.f, float(j) + .5f), .45f * e.rate);
+                    const Biquad lp = designLowpass(f, .70710678f, e.rate);
+                    state->allpass[compensation++] = {lp.a2, lp.a1, 1.f, lp.a1, lp.a2};
+                }
+            }
+            e.octaveReflectionMemory[index] = std::move(state);
+        } catch (...) { return MS_ERR_OUT_OF_MEMORY; }
+    }
+    auto& snapshot = e.workSources[index];
+    if (count) std::copy_n(taps, count, snapshot.octaveReflections);
+    snapshot.octaveReflectionCount = count;
+    snapshot.octaveReflectionState = e.octaveReflectionMemory[index].get();
+    snapshot.reflectionCount = 0;
     return MS_OK;
 }
 

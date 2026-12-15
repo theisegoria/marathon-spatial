@@ -331,6 +331,23 @@ uint32_t ms_acoustics_source_taps(const ms_acoustics* a, uint32_t source, ms_ref
     return count;
 }
 
+uint32_t ms_acoustics_source_taps_octave(const ms_acoustics* a, uint32_t source, ms_reflection_tap_octave* taps) {
+    if (!a || !taps) return 0;
+    const SourceAcoustics* view = viewOf(a, source);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < MS_MAX_REFLECTION_TAPS; ++i) {
+        taps[i] = {};
+        if (!view || !view->active) continue;
+        const ReflectionPath& path = i < kMaxPathsPerSource ? view->reflections[i] : view->diffraction[i-kMaxPathsPerSource];
+        if (path.id == 0 || path.excessSeconds > .17f) continue;
+        taps[i].delay_seconds = path.excessSeconds;
+        taps[i].direction = fromVec3(path.arrival);
+        std::copy(path.gain.begin(), path.gain.end(), taps[i].gain);
+        count = i+1;
+    }
+    return count;
+}
+
 void ms_acoustics_source_view_get(const ms_acoustics* a, uint32_t source, ms_acoustic_source_view* out) {
     *out = {};
     out->room = MS_ACOUSTIC_NONE;
