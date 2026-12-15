@@ -141,7 +141,9 @@ Marathon Spatial is being built in the open, and not everything above runs yet.
 | Source, voice and bed rendering, the engine | In the tree, with CPU tests |
 | Source extent for wide sources (`extent_degrees`, 0 to 180): four velvet-noise decorrelated points across the width, blurred into the ambisonic mix, at constant energy at the ears | In the tree, with CPU tests (`tests/extent_tests.cpp`) on the spherical head. Not listened to |
 | Binaural decode of the ambisonic mix by magnitude least squares (`ms_engine_desc.binaural_decoder`: least squares, MagLS (the default), MagLS + diffuse-field covariance): least squares below a 1.5 to 2 kHz cut-on by order, magnitudes fitted above | In the tree, with CPU tests (`tests/magls_tests.cpp`) on the spherical head at orders 1 to 3 and against the bundled heads. Not listened to |
-| Live Core Audio output | In the tree. Run on a Mac and listened to through Studio |
+| Live Core Audio output | Legacy Studio playback previously heard on a Mac. [Configured route recovery, conversion and latency](docs/OUTPUT.md) tested offline. Hardware changes pending. |
+| Physical output profiles | [Five profiles and shared engine stages](docs/API.md#physical-output-and-common-profiles) in C, Swift and Studio. Generic Mac speaker geometry pending model measurements. |
+| Apple PHASE | [Isolated bed and source probe](docs/PHASE.md) builds. Automatic output remains native pending parity and hardware checks. |
 | Head tracking from headphone sensors, with time-stamped poses, measured motion-to-sound latency (mean, p95) and head-motion prediction (`ms_head_set_orientation_at`, `ms_engine_get_head_latency`, `ms_engine_set_head_prediction`) | In the tree, with CPU tests: in simulation the latency estimate is within one block of the measured delay, and prediction cuts the angular error from 10.9 to 6.4 degrees on average. Not yet checked on real headphones |
 | Marathon Spatial Studio | Builds on the library, with offline render tests. Used and listened to on macOS 27 |
 | Bundled measured HRTF sets | Four base sets and an 18-head SADIE II selection bank in [`data/hrtf`](data/hrtf/PROVENANCE.md). Use Git LFS for the bank |
