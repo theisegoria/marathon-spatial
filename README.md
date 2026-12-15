@@ -114,6 +114,10 @@ ms_engine_render(engine, left, right, frames);
 
 ## Listening
 
+Generate [eleven level-matched comparisons](docs/LISTENING_CHECKS.md) with
+`build/ms_listening_pack build/listening`. Import that folder in Studio’s **Listening Checks** window.
+The [benchmark guide](docs/BENCHMARK_LISTENING.md) covers offline metrics and blind trials.
+
 - **Turn off your headphones' own spatial mode**, and any spatial setting in macOS, for this output. A second
   spatializer on top of a binaural signal blurs both.
 - **Try several HRTF sets.** Generic HRTFs have real limits on elevation and front-back cues, because everyone's

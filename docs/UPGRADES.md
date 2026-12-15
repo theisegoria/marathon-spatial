@@ -7,7 +7,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | Item | Implementation and outstanding evidence |
 |---|---|
 | 1.1 Apple headphones | Isolated PHASE evaluation pending. Production requires processing parity and Apple headphone verification. |
-| 1.2 Listening checks | Eleven level-matched comparisons and device-specific verdicts pending. |
+| 1.2 Listening checks | [Eleven matched pairs](LISTENING_CHECKS.md) verified offline. Studio records local blind verdicts. Listener evidence pending. |
 | 1.3 Output | [Configured output](OUTPUT.md) adds recovery and conversion. Offline converter checks pass. Hardware transitions pending. |
 | 1.4 Profiles | Headphones, built-in speakers, desk stereo, external sub and discrete 2.1 pending. |
 | 1.5 Output processing | Studio uses additional bus processors. Unified chain pending. |
@@ -19,7 +19,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 2.3 Workers | Requires base M3 baseline before parallel scheduling. |
 | 2.4–2.7 Propagation | Shared reflections, near field, air loss and speaker cancellation under evaluation. |
 | 2.8 HRTF tools | Verify independent builds against pinned inputs before replacing assets. |
-| 3.1–3.3 Personalization and comparison | Real listeners, licensed EQ profiles and an open acoustic comparison pending. |
+| 3.1–3.3 Personalization and comparison | [Blind trials and acoustic comparison kit](BENCHMARK_LISTENING.md) available. Listener results, cleared EQ profiles and matched external renders pending. |
 | 3.4 Camera orientation | Deferred for freedom-to-operate review. Speaker steering remains position-only. |
 | 3.5 Built-in speakers | Requires measurements for each supported Mac model. |
 

@@ -26,6 +26,7 @@
 		7DC8E77CA1C06390501B04DD /* AppSoundOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EDF88E2EDBAFA332068CC85 /* AppSoundOutput.swift */; };
 		7F9055CD2082B06B908542FA /* HRTFFitSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D2F1580060C53AD5C4E2091 /* HRTFFitSheet.swift */; };
 		8514817F868FF6EFFEC948F2 /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F922EF9EAB83F83DA9ABEE1 /* ExportSheet.swift */; };
+		866462A5C3B2B9FF67163538 /* ListeningCheckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE294C4576383D24E0993BF5 /* ListeningCheckView.swift */; };
 		8CA681F0435E16A7A1AC0D6C /* MicrophoneCalibrationRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */; };
 		8D23C44E54D67577458E3D31 /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B144D9797C5BE1F4D250A616 /* GameController.framework */; };
 		96B1BDC681F91F4CF6B69D11 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01F1B2CEFCB19368FABB9C9 /* Theme.swift */; };
@@ -84,6 +85,7 @@
 		B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCalibrationRecorder.swift; sourceTree = "<group>"; };
 		B6B5857CFA041BC6FEF4FCC7 /* RoomWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomWorkspace.swift; sourceTree = "<group>"; };
 		BA6A4CFAB5F7AD168B0426CF /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
+		BE294C4576383D24E0993BF5 /* ListeningCheckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningCheckView.swift; sourceTree = "<group>"; };
 		C01F1B2CEFCB19368FABB9C9 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C113C841ACF84F3290B00843 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
 		D3F0830266FE835BB8597D24 /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
@@ -196,6 +198,7 @@
 				E69BCBB47F6CBD50988FF07F /* HRTFLibrarySheet.swift */,
 				1839E4BEE22F567B6E9B2444 /* InspectorView.swift */,
 				03CC3823811A6ACE5ED45033 /* LibraryEngine.swift */,
+				BE294C4576383D24E0993BF5 /* ListeningCheckView.swift */,
 				4ED60A896E3A64A64F9DE452 /* ListeningRoomViews.swift */,
 				0FB9C23E291D6FF4C37F9B9A /* ListeningSetupSheet.swift */,
 				B6017499600D73643A614E05 /* MicrophoneCalibrationRecorder.swift */,
@@ -360,6 +363,7 @@
 				E73A6C32368851AEE338965B /* HeadTracker.swift in Sources */,
 				FEE4297E04B533FB4AFA6567 /* InspectorView.swift in Sources */,
 				A6A71A92054AC565A5A22A6B /* LibraryEngine.swift in Sources */,
+				866462A5C3B2B9FF67163538 /* ListeningCheckView.swift in Sources */,
 				5D4E2DDAFF9196B61644FCD1 /* ListeningRoomViews.swift in Sources */,
 				CFF59A1650E6F503046E5CBB /* ListeningSetupSheet.swift in Sources */,
 				8CA681F0435E16A7A1AC0D6C /* MicrophoneCalibrationRecorder.swift in Sources */,

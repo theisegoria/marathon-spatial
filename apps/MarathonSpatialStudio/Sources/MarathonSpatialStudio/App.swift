@@ -40,6 +40,8 @@ struct MarathonSpatialStudioApp: App {
         }
         .commands { StudioCommands() }
 
+        Window("Listening checks", id: "listening-checks") { ListeningCheckView() }
+
         Settings { PreferencesView() }
     }
 }
@@ -91,10 +93,12 @@ private struct SoundSettings: View {
 }
 
 struct StudioCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.projectSession) private var session
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
+            Button("Listening Checks…") { openWindow(id: "listening-checks") }
             Button("Set Up Listening…") { session?.isSettingUpListening = true }
                 .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(session == nil)
