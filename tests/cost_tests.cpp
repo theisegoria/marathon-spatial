@@ -37,9 +37,11 @@ int main(int argc, char** argv) {
         } else return 2;
     }
     if ((block != 128 && block != 256) || sources < 1 || sources > 128 || measured < 100 || measured > 100000 ||
-        (profile != "legacy" && profile != "direct" && profile != "overflow" && profile != "reflections" && profile != "stereo")) return 2;
+        (profile != "legacy" && profile != "direct" && profile != "overflow" && profile != "reflections" &&
+         profile != "octave" && profile != "stereo")) return 2;
     const std::uint32_t hrtfVoices = profile == "direct" ? sources : profile == "overflow" ? std::min(8u, sources) : 48;
-    const std::uint32_t taps = profile == "legacy" || profile == "reflections" ? 12 : 0;
+    const bool octave = profile == "octave";
+    const std::uint32_t taps = profile == "legacy" || profile == "reflections" || octave ? 12 : 0;
     constexpr float rate = 48000.0f;
 
     ms_engine_desc desc;
@@ -58,7 +60,7 @@ int main(int argc, char** argv) {
     const char* dir = std::getenv("MS_TEST_HRTF_DIR") ? std::getenv("MS_TEST_HRTF_DIR") : MS_DATA_DIR;
     const bool measuredSet = ms_hrtf_load((std::string(dir) + "/sadie2_d2_kemar.mshrtf").c_str(), rate, &hrtf) == MS_OK;
     if (!measuredSet) (void)ms_hrtf_create_sphere(0.0875f, rate, &hrtf);
-    (void)ms_engine_set_hrtf(engine, hrtf);
+    check(hrtf && ms_engine_set_hrtf(engine, hrtf) == MS_OK, "the HRTF set");
     ms_hrtf_release(hrtf);
     std::mt19937 rng(5);
     std::normal_distribution<float> g(0.0f, 0.1f);
@@ -67,22 +69,36 @@ int main(int argc, char** argv) {
     ms_buffer buffer = 0;
     check(ms_buffer_create(engine, noise.data(), noise.size(), 1, rate, &buffer) == MS_OK, "a noise buffer");
     std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    std::uint32_t configured = 0;
     for (std::uint32_t s = 0; s < sources; ++s) {
         ms_source source = 0;
         if (ms_source_create(engine, &source) != MS_OK) continue;
-        (void)ms_source_set_buffer(engine, source, buffer, 0, 1);
+        if (ms_source_set_buffer(engine, source, buffer, 0, 1) != MS_OK) continue;
         const float azimuth = 6.2831853f * float(s) / sources, distance = 1.5f + 18.0f * float(s % 8) / 8.0f;
-        (void)ms_source_set_pose(engine, source, {distance * std::sin(azimuth), u(rng), -distance * std::cos(azimuth)}, {0, 0, 0});
+        if (ms_source_set_pose(engine, source, {distance * std::sin(azimuth), u(rng), -distance * std::cos(azimuth)}, {0, 0, 0}) != MS_OK) continue;
         std::vector<ms_reflection_tap> reflections(taps);
         for (std::uint32_t t = 0; t < taps; ++t) {
             ms_vec3 d{u(rng), u(rng), u(rng)};
             const float n = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + 1e-6f;
             reflections[t] = {0.003f + 0.004f * float(t), {d.x / n, d.y / n, d.z / n}, {0.3f, 0.25f, 0.15f}};
         }
-        (void)ms_source_set_reflections(engine, source, reflections.data(), taps);
-        (void)ms_source_play(engine, source, 0);
+        if (octave) {
+            // Reuse every random draw. Map the octave centres to the original
+            // low (<400 Hz), mid and high (>2500 Hz) gains.
+            std::vector<ms_reflection_tap_octave> extended;
+            for (const auto& tap : reflections) {
+                const auto* g = tap.gain;
+                extended.push_back({tap.delay_seconds, tap.direction, {g[0], g[0], g[0], g[1], g[1], g[1], g[2], g[2]}});
+            }
+            if (ms_source_set_reflections_octave(engine, source, extended.data(), taps) != MS_OK) continue;
+        } else if (ms_source_set_reflections(engine, source, reflections.data(), taps) != MS_OK) continue;
+        if (ms_source_play(engine, source, 0) == MS_OK) ++configured;
     }
-    (void)ms_engine_commit(engine);
+    check(configured == sources && ms_engine_commit(engine) == MS_OK, "all requested sources and taps committed");
+    if (failures) {
+        ms_engine_destroy(engine);
+        return 1;
+    }
     std::vector<float> left(block), right(block);
     float* stereo[] = {left.data(), right.data()};
     auto render = [&] {
@@ -99,8 +115,13 @@ int main(int argc, char** argv) {
             (void)ms_engine_commit(engine);
         }
         const auto begin = std::chrono::steady_clock::now();
-        (void)render();
+        const auto frame = render();
         ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        if (frame != std::uint64_t(i + 101) * block) {
+            std::fprintf(stderr, "render did not advance by a complete block\n");
+            ms_engine_destroy(engine);
+            return 1;
+        }
     }
     std::vector<double> sorted = ms;
     std::sort(sorted.begin(), sorted.end());
@@ -115,8 +136,9 @@ int main(int argc, char** argv) {
     // The median, because the tail moves with whatever else the machine is doing: a regression guard, not the budget.
     check(median < 0.5 * period, "median render cost under half a block (generous)");
     const auto deadlineMisses = std::count_if(ms.begin(), ms.end(), [period](double cost) { return cost > period; });
-    std::printf("MS_BENCHMARK_JSON={\"profile\":\"%s\",\"sample_rate\":48000,\"block_frames\":%u,\"sources\":%u,\"hrtf_voice_limit\":%u,\"reflections_per_source\":%u,\"iterations\":%u,\"measured_hrtf\":%s,\"median_ms\":%.9f,\"mean_ms\":%.9f,\"p95_ms\":%.9f,\"p99_ms\":%.9f,\"worst_ms\":%.9f,\"period_ms\":%.9f,\"p99_period_fraction\":%.9f,\"deadline_misses\":%llu}\n",
-        profile.c_str(), block, sources, hrtfVoices, taps, measured, measuredSet ? "true" : "false", median, mean, p95, p99, worst, period, p99 / period, (unsigned long long)deadlineMisses);
+    std::printf("MS_BENCHMARK_JSON={\"profile\":\"%s\",\"sample_rate\":48000,\"block_frames\":%u,\"sources\":%u,\"hrtf_voice_limit\":%u,\"reflections_per_source\":%u,\"reflection_bands\":%u,\"reflection_sources\":%u,\"iterations\":%u,\"measured_hrtf\":%s,\"median_ms\":%.9f,\"mean_ms\":%.9f,\"p95_ms\":%.9f,\"p99_ms\":%.9f,\"worst_ms\":%.9f,\"period_ms\":%.9f,\"p99_period_fraction\":%.9f,\"deadline_misses\":%llu}\n",
+        profile.c_str(), block, sources, hrtfVoices, taps, octave ? 8u : taps ? 3u : 0u,
+        octave ? sources : taps ? std::min(sources, hrtfVoices) : 0u, measured, measuredSet ? "true" : "false", median, mean, p95, p99, worst, period, p99 / period, (unsigned long long)deadlineMisses);
     ms_engine_destroy(engine);
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
