@@ -53,6 +53,7 @@ let package = Package(
         .target(
             name: "MarathonSpatialHRTFData",
             path: "data",
+            exclude: ["haptics"],
             sources: ["HRTFData.swift"],
             resources: [.copy("hrtf")],
             swiftSettings: [.swiftLanguageMode(.v6)]),

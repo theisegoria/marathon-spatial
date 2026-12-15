@@ -1,6 +1,6 @@
 # Listening checks
 
-`ms_listening_pack NEW_DIRECTORY` renders eleven off/on pairs through the public C API, with deterministic synthetic mechanical impacts, rumble and air noise. No music, recordings, device opening or playback is involved. Each is six seconds, stereo PCM16 at 48 kHz. Roughly 26 MB is written. Keep generated media outside tracked source. The destination must not exist; dated or approved evidence is never overwritten.
+`ms_listening_pack NEW_DIRECTORY` renders eleven off/on pairs through the public C API, with deterministic synthetic mechanical impacts, rumble and air noise. No music, recordings, device opening or playback is involved. Each is six seconds, stereo PCM16 at 48 kHz. Roughly 29 MB is written, including the [offline comparison scene](BENCHMARK_LISTENING.md). Keep generated media outside tracked source. The destination must not exist; dated or approved evidence is never overwritten.
 
 The generator meters each condition using the library's BS.1770 gated integrated loudness meter, targets -25 LUFS, applies shared peak headroom and remeasures/adjusts the pair until within 0.15 LU. Peak is at most 0.85. This controls level bias; it cannot guarantee equal perceived loudness for every listener. The manifest records final measured LUFS, cues and library version. `metrics.json` records IACC, lag and third-octave coherence from the library's actual eval API, with no listening-quality prediction.
 

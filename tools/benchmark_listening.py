@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Validate/hash a listening pack and optional external reference WAVs; never play audio."""
 import argparse
+import array
 import hashlib
 import json
 import math
 from pathlib import Path
-import struct
+import sys
 import wave
 
 
@@ -17,13 +18,37 @@ def inspect(path):
         raw = wav.readframes(count)
     if count == 0 or len(raw) != count * 4:
         raise ValueError(f"{path.name}: empty or incomplete WAV")
-    values = struct.unpack("<" + "h" * (len(raw) // 2), raw)
+    values = array.array("h")
+    values.frombytes(raw)
+    if sys.byteorder != "little":
+        values.byteswap()
     rms = math.sqrt(sum(v * v for v in values) / len(values)) / 32768
     peak = max(abs(v) for v in values) / 32768
-    if not rms or peak >= 1:
+    if not rms or peak >= 1 or 32767 in values:
         raise ValueError(f"{path.name}: silent or clipped WAV")
     return {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "frames": count,
             "sampleRate": 48000, "peak": peak, "rmsDBFS": 20 * math.log10(rms)}
+
+
+FEATURES = {"extent", "magls", "crosstalk", "virtual-bass", "dynamics", "equal-loudness",
+            "virtualizer", "headphone-eq", "room-floor", "head-width", "late-field"}
+
+
+def scene_info(pack):
+    path = pack / "scene.json"
+    if not path.exists():
+        return None  # Older packs do not include raw exchange files.
+    scene = json.loads(path.read_text())
+    if (scene["schema"], scene["id"], scene["rate"], scene["frames"], scene["encoding"]) != (
+            1, "dry-right-front-v1", 48000, 288000, "float32le"):
+        raise ValueError("Invalid exchange scene")
+    hashes = {"scene": hashlib.sha256(path.read_bytes()).hexdigest()}
+    for key, name, channels in (("source", "source-mono.f32", 1), ("native", "native-stereo.f32", 2)):
+        data = (pack / name).read_bytes()
+        if scene[key] != name or len(data) != scene["frames"] * channels * 4:
+            raise ValueError("Invalid exchange format")
+        hashes[key] = hashlib.sha256(data).hexdigest()
+    return {"scene": scene, "sha256": hashes}
 
 
 def main():
@@ -55,8 +80,23 @@ def main():
         if conditions[0]["sha256"] == conditions[1]["sha256"]:
             raise ValueError(f"{pair['id']}: identical conditions")
         records.append({"pair": pair["id"], "conditions": conditions})
+    if not FEATURES.issubset(ids):
+        raise ValueError("Missing feature pairs")
+    metrics = json.loads((args.pack / "metrics.json").read_text())
+    if [m["id"] for m in metrics] != [r["pair"] for r in records]:
+        raise ValueError("Metrics do not match pack")
+    for m in metrics:
+        if len(m["conditions"]) != 2:
+            raise ValueError("Incomplete metrics")
+        for c in m["conditions"]:
+            if not (abs(c["iacc"]) <= 1.00001 and abs(c["lagSeconds"]) <= .00101 and 0 < c["peak"] <= .851
+                    and c["coherence"] and all(100 <= hz <= 8001 and abs(co) <= 1.00001 for hz, co in c["coherence"])):
+                raise ValueError("Invalid acoustic metrics")
+    exchange = scene_info(args.pack)
+    if "renderer-comparison" in ids and not exchange:
+        raise ValueError("External comparison is missing its scene")
     report = {"schema": 1, "libraryVersion": manifest["libraryVersion"], "pairs": records,
-              "acousticMetrics": json.loads((args.pack / "metrics.json").read_text()),
+              "acousticMetrics": metrics, "exchange": exchange,
               "externalReferences": [inspect(p) for p in args.reference],
               "externalParity": "unverified; PHASE isolated until scene and output parity is demonstrated",
               "speedComparison": "not measured; no cross-engine speed claims"}

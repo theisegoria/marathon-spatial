@@ -20,7 +20,7 @@ jobs:
           lfs: true
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMARATHON_SPATIAL_BUILD_PHASE_PROBE=ON
 
       - name: Build
         run: cmake --build build --parallel
@@ -31,6 +31,19 @@ jobs:
         env:
           MS_HRTF_BANK: ${{ github.workspace }}/data/hrtf/bank
         run: ctest --test-dir build --label-regex cpu --output-on-failure
+
+      - name: Validate the listening pack without opening hardware
+        run: |
+          build/ms_listening_pack build/checks
+          python3 tools/benchmark_listening.py build/checks --output build/checks/report.json
+          build/ms_phase_probe --mode bed
+          build/ms_phase_probe --mode sources
+          build/examples/headphones_live
+          build/examples/desk_stereo_live
+          build/examples/discrete_sub_live
+
+      - name: Swift package
+        run: swift test
 
       - name: Demo content matches its provenance
         run: python3 demo/synthesize_demo_content.py build/demo --verify
