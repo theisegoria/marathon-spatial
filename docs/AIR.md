@@ -18,4 +18,4 @@ clang++ -std=c++20 -O2 -Iinclude -Isrc tests/air_tests.cpp \
 /private/tmp/ms-air-tests
 ```
 
-Define `MS_AIR_ENGINE_TESTS` and link the rebuilt core (plus its dependencies) to additionally check that the default output and explicit legacy selection are bit-identical, and that full-band output is finite and differs at 100 m. This integration mode must use all engine objects built against the new `Engine.hpp`; stale archives are not valid evidence. Shared engine files were syntax-checked in C++20. The standalone numerical checks passed; integration-mode results should be recorded after the owning build completes.
+Define `MS_AIR_ENGINE_TESTS` and link the rebuilt core (plus its dependencies) to additionally check that the default output and explicit legacy selection are bit-identical, and that full-band output is finite and differs at 100 m. This integration mode must use all engine objects built against the new `Engine.hpp`; stale archives are not valid evidence. The CMake target enables this check. Both numerical and linked engine checks passed on the M5 Release build.

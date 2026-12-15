@@ -7,7 +7,7 @@ download.
                                     [--catalogue PATH_TO_marathon_spatial_hrtf_catalogue] [--fetch]
 
 The bank (data/hrtf/bank.tsv) is every SADIE II subject the Apache-2.0 record covers. It is cooked on demand into OUT, one .mshrtf per
-head plus bank.mshcat (the catalogue a "Find My HRTF" test shortlists from) and LICENSE-SADIE-II.txt; nothing of it is committed.
+head plus bank.mshcat (the catalogue a "Find My HRTF" test shortlists from) and LICENSE-SADIE-II.txt. The v0.3.0 bank ships via Git LFS.
 To ship it, OUT is data/hrtf/bank: the game finds that directory beside the bundled packs (its resources copy data/hrtf whole), and
 Studio's bundle.sh takes its packs. A player's own bank is `hrtf_bank` beside the game's settings. The packs are about 85 MB; the
 library's .gitattributes stores them and bank.mshcat through Git LFS wherever they are committed.
@@ -139,7 +139,10 @@ def cook_bank(args):
         with zipfile.ZipFile(archive) as z:
             sofa = args.cache / Path(head["member"]).name
             sofa.write_bytes(z.read(head["member"]))
-        subprocess.run([args.cook, "--sofa", sofa, "--out", target, "--name", head["name"], "--licence", head["licence"]], check=True)
+        command = [args.cook, "--sofa", sofa, "--out", target, "--name", head["name"], "--licence", head["licence"]]
+        if args.radius_fit:
+            command.extend(["--radius-fit", args.radius_fit])
+        subprocess.run(command, check=True)
         sofa.unlink()
         packs.append(target)
         print(target.name, sha256(target))
@@ -157,7 +160,12 @@ def main():
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--bank", type=Path, help="cook the selection bank into this directory instead of rebuilding data/hrtf")
     parser.add_argument("--catalogue", type=Path, help="marathon_spatial_hrtf_catalogue, to write the bank's catalogue")
+    parser.add_argument("--radius-fit", choices=("legacy", "robust"), help="optional ITD estimator for a new selection bank")
     args = parser.parse_args()
+    if args.radius_fit and not args.bank:
+        parser.error("--radius-fit requires --bank OUT")
+    if args.radius_fit == "robust" and args.bank.exists() and any(args.bank.iterdir()):
+        parser.error("use a fresh output directory for the experimental fit")
     args.cache.mkdir(parents=True, exist_ok=True)
     if args.bank:
         cook_bank(args)

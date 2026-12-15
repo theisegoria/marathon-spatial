@@ -151,7 +151,7 @@ operations, which gives a budget that does not depend on the host machine's spee
 ## Physical output and common profiles
 
 Include `marathon_spatial_profile.h`. Legacy constructors keep their original behaviour.
-For a new headphone engine, select a profile, optionally adjust its values, then commit.
+For a desk pair, select the stereo profile, adjust it if needed, then commit.
 
 ```c
 ms_output_profile profile;

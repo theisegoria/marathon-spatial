@@ -109,9 +109,9 @@ sustains 15% of its 64.8 GFLOP/s peak, an assumption and not a measurement.
 - Generic HRTFs have real limits on elevation and front-back cues. Measurements prove cues are present, not that a listener
   hears them.
 - `ms_engine_render` runs on one thread. Nothing divides the voices across cores yet.
-- Reflection gains are three bands, and a reflection only exists on a source holding a direct voice.
-- Air absorption is two shelves fitted to the ISO curve, so it drifts at very long range.
-- The rigid-sphere near-field model is applied to every set, whatever head was measured.
+- The default three-band path assigns reflections only to sources holding a direct voice. The optional octave path also handles shared voices.
+- The default two-shelf air filter drifts at long range. The optional full-band filter has a bounded distance range.
+- Near-field correction uses a rigid sphere with each set’s fitted radius. It does not capture individual near-field pinna responses.
 
 ## Optional higher-resolution paths
 

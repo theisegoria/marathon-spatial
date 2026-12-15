@@ -51,10 +51,13 @@ D1 and D2, are the bundled packs above; the list H3 to H20 was taken from the re
     archive corrected) and adds no terms.
   The notice Apache-2.0 section 4 asks for is the one already in the library's `NOTICE`; the cooked packs are modified as described at
   the top of this file, and `LICENSE-SADIE-II.txt` travels with a cooked bank.
-- **Cooked packs are not bit-identical across builds of the cook tool.** Three cooks of H3 with one build of `tools/hrtf_cook.cpp`
+- **Reference rebuild on 2026-12-15.** All 18 freshly fetched archives matched the SHA-256 pins. Two pinned
+  Release builds of the reference cooker produced identical packs and catalogues. See the
+  [rebuild instructions and checksums](../../docs/HRTF_REPRODUCIBILITY.md). The LFS assets remain unchanged.
+- **Historical cook differences.** Three cooks of H3 with one build of `tools/hrtf_cook.cpp`
   gave the same bytes; the cook of 2026-11-28 and the cook of 2026-11-30 (different builds) differ in rounding only (H3: largest
   difference 3.6e-7 of a filter coefficient near 1, relative RMS 2.9e-9), and the bundled `sadie2_h3.mshrtf` of 2026-11-02 differs from
-  today's cook in 482 of 1,456,908 values by at most 7.5e-9. So a pack's SHA-256 identifies one cook, not the head: the archives'
+  the 2026-11-30 cook in 482 of 1,456,908 values by at most 7.5e-9. So a pack's SHA-256 identifies one cook, not the head: the archives'
   hashes above are the pin, and a shipped bank is pinned by the hashes of the packs as committed. The cook of 2026-11-30
   (`tools/hrtf_cook.cpp` at this directory's state, RelWithDebInfo, AppleClang 21):
 
