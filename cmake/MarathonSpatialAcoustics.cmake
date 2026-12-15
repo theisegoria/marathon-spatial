@@ -22,6 +22,14 @@ target_include_directories(marathon_spatial_acoustics PUBLIC ${MARATHON_SPATIAL_
 set_source_files_properties(${MARATHON_SPATIAL_ROOT}/src/acoustics/MetalTraceBackend.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_link_libraries(marathon_spatial_acoustics PUBLIC "-framework Foundation" "-framework Metal" "-framework Accelerate")
 
+# Full-band diffuse-tail covariance design needs the core HRTF designer. The
+# standalone geometric module retains its legacy decode when core is absent.
+if(TARGET marathon_spatial_core)
+    target_sources(marathon_spatial_acoustics PRIVATE ${MARATHON_SPATIAL_ROOT}/src/acoustics/LateFieldDecoder.cpp)
+    target_link_libraries(marathon_spatial_acoustics PUBLIC marathon_spatial_core)
+    target_compile_definitions(marathon_spatial_acoustics PRIVATE MS_ACOUSTICS_HRTF_DECODER=1)
+endif()
+
 # Compiled ahead of time; pass the path to MetalTraceConfig::libraryPath.
 set(MARATHON_SPATIAL_ACOUSTICS_METALLIB ${CMAKE_CURRENT_BINARY_DIR}/acoustic_trace.metallib CACHE INTERNAL "Compiled acoustic ray tracing kernels")
 add_custom_command(OUTPUT ${MARATHON_SPATIAL_ACOUSTICS_METALLIB}
@@ -37,6 +45,15 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     target_link_libraries(marathon_spatial_acoustics_tests PRIVATE marathon_spatial_acoustics)
     add_test(NAME marathon_spatial_acoustics COMMAND marathon_spatial_acoustics_tests)
     set_tests_properties(marathon_spatial_acoustics PROPERTIES LABELS "cpu;audio" TIMEOUT 600)
+
+    if(TARGET marathon_spatial_core)
+        add_executable(marathon_spatial_late_field_tests ${MARATHON_SPATIAL_ROOT}/tests/late_field_tests.cpp)
+        target_link_libraries(marathon_spatial_late_field_tests PRIVATE marathon_spatial_acoustics marathon_spatial_core)
+        add_test(NAME marathon_spatial_late_field COMMAND marathon_spatial_late_field_tests
+            "${MARATHON_SPATIAL_ROOT}/data/hrtf/mit_kemar.mshrtf"
+            "${MARATHON_SPATIAL_ROOT}/data/hrtf/sadie2_h3.mshrtf")
+        set_tests_properties(marathon_spatial_late_field PROPERTIES LABELS "cpu;audio" TIMEOUT 180)
+    endif()
 
     # GPU test: run by hand or from the GPU queue, under the GPU lock. Not in the default CTest set.
     add_executable(marathon_spatial_acoustics_metal_tests ${MARATHON_SPATIAL_ROOT}/tests/acoustics_metal_tests.mm)

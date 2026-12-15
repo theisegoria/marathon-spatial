@@ -6,6 +6,9 @@
 #include "acoustics/LateReverb.hpp"
 #include "acoustics/MetalTraceBackend.hpp"
 #include "acoustics/ReverbIr.hpp"
+#ifdef MS_ACOUSTICS_HRTF_DECODER
+#include "acoustics/LateFieldDecoder.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +49,9 @@ struct ms_acoustics {
     std::unique_ptr<TraceBackend> backend;
     std::unique_ptr<Simulator> simulator;
     LateReverbNetwork reverb;
+#ifdef MS_ACOUSTICS_HRTF_DECODER
+    std::unique_ptr<LateFieldDecoder> tailDecoder;
+#endif
     float sampleRate = 48000.f;
     float convolutionSeconds = 0.f;
     bool gpu = false;
@@ -454,7 +460,21 @@ void processHybrid(ms_acoustics* a, const float* const* inputs, float* const* le
         if (ambisonic) {
             for (std::uint32_t c = 0; c < kAmbisonicChannels; ++c)
                 if (ambisonic[c]) std::copy_n(foa[c], chunk, ambisonic[c] + done);
-        } else {
+        }
+#ifdef MS_ACOUSTICS_HRTF_DECODER
+        else if (a->tailDecoder) {
+            // Rotate the world-frame FOA into the listener frame before HRTF decode.
+            const Vec3 up3 = normalize(cross(right3, params.forward));
+            for (unsigned n = 0; n < chunk; ++n) {
+                const Vec3 world = vec3(-foa[1][n], foa[2][n], -foa[3][n]);
+                foa[1][n] = -dot(world, right3);
+                foa[2][n] = dot(world, up3);
+                foa[3][n] = dot(world, params.forward);
+            }
+            a->tailDecoder->process(foa, leftAt[room], rightAt[room], chunk);
+        }
+#endif
+        else {
             for (std::uint32_t c = 0; c < kAmbisonicChannels; ++c) {
                 if (leftAt[room]) vDSP_vsma(foa[c], 1, &leftWeights[c], leftAt[room], 1, leftAt[room], 1, chunk);
                 if (rightAt[room]) vDSP_vsma(foa[c], 1, &rightWeights[c], rightAt[room], 1, rightAt[room], 1, chunk);
@@ -466,7 +486,30 @@ void processHybrid(ms_acoustics* a, const float* const* inputs, float* const* le
 
 }  // namespace
 
+ms_status ms_acoustics_set_convolution_hrtf(ms_acoustics* a, const ms_hrtf* hrtf) {
+    if (!a) return MS_ERR_INVALID_ARGUMENT;
+#ifdef MS_ACOUSTICS_HRTF_DECODER
+    if (!hrtf) { a->tailDecoder.reset(); return MS_OK; }
+    try {
+        auto decoder = std::make_unique<LateFieldDecoder>();
+        if (!decoder->prepare(hrtf, a->sampleRate)) return MS_ERR_INVALID_ARGUMENT;
+        a->tailDecoder = std::move(decoder);
+        return MS_OK;
+    } catch (...) { return MS_ERR_INVALID_ARGUMENT; }
+#else
+    return hrtf ? MS_ERR_INVALID_ARGUMENT : MS_OK;
+#endif
+}
+
 const float ms_late_coherence_hz[MS_LATE_COHERENCE_BANDS] = {141.4f, 282.8f, 565.7f, 1131.4f, 2262.7f, 4525.5f};
+
+const float ms_late_coherence_third_octave_hz[MS_LATE_COHERENCE_THIRD_OCTAVE_BANDS] = {
+    100.f, 125.89254f, 158.48932f, 199.52623f, 251.18864f, 316.22777f, 398.10717f,
+    501.18723f, 630.95734f, 794.32823f, 1000.f, 1258.9254f, 1584.8932f, 1995.2623f,
+    2511.8864f, 3162.2777f, 3981.0717f, 5011.8723f, 6309.5734f, 7943.2823f, 10000.f};
+void ms_acoustics_set_late_coherence_third_octave(ms_acoustics* a, const float* coherence) {
+    if (a) a->reverb.setThirdOctaveCoherence(coherence);
+}
 
 void ms_acoustics_set_late_coherence(ms_acoustics* a, const float* coherence) {
     if (a) a->reverb.setCoherence(coherence);

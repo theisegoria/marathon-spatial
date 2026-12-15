@@ -206,6 +206,23 @@ void ms_acoustics_reverb_process_ambisonic(ms_acoustics* acoustics, const float*
 extern const float ms_late_coherence_hz[MS_LATE_COHERENCE_BANDS];
 void ms_acoustics_set_late_coherence(ms_acoustics* acoustics, const float* coherence);
 
+/* Opt-in dedicated diffuse FOA convolution decoder. Matches the selected HRTF's
+   full-band diffuse covariance, including signed negative coherence. Allocates;
+   call on the control thread with rendering stopped. NULL restores legacy virtual
+   microphones. The HRTF is copied into filters and may be released on return.
+   Adds 64 samples of decode latency. Ambisonic output bypasses this stereo decoder.
+   Returns MS_ERR_INVALID_ARGUMENT for a rate mismatch or a standalone acoustics
+   build without the core HRTF designer. Defaults remain unchanged. */
+ms_status ms_acoustics_set_convolution_hrtf(ms_acoustics* acoustics, const ms_hrtf* hrtf);
+
+/* Opt-in finer binaural tail shaping, 100 * 10^(k/10) Hz, k=0..20. Supply the
+   selected HRTF's ms_hrtf_diffuse_coherence at these centres. Last setter wins;
+   NULL bypasses either mode. Call after reverb_prepare, on the control thread.
+   Does not change the convolution FOA decoder. */
+#define MS_LATE_COHERENCE_THIRD_OCTAVE_BANDS 21
+extern const float ms_late_coherence_third_octave_hz[MS_LATE_COHERENCE_THIRD_OCTAVE_BANDS];
+void ms_acoustics_set_late_coherence_third_octave(ms_acoustics* acoustics, const float* coherence);
+
 #ifdef __cplusplus
 }
 #endif

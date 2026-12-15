@@ -97,14 +97,35 @@ void LateReverbNetwork::prepare(const LateReverbConfig& config) {
     roomSendOther_.assign(rooms_.size(), {});
     for (std::uint32_t l = 0; l < links_.size(); ++l) links_[l].phaseStep = 2.f * kPi * (3.1f + 0.37f * float(l)) / config.sampleRate;
     linkInput_.assign(rooms_.size(), {});
-    splits_.assign(rooms_.size(), {});
-    for (std::uint32_t k = 0; k + 1 < kCoherenceBands; ++k) {  // Butterworth sections (Q = 1/sqrt 2); two in a row make Linkwitz-Riley.
-        const float w = 2.f * kPi * kCoherenceCrossovers[k] / config.sampleRate, cw = std::cos(w), alpha = std::sin(w) / (2.f * 0.70710678f);
-        const float a0 = 1.f + alpha;
-        splitLow_[k] = {(1.f - cw) / 2.f / a0, (1.f - cw) / a0, (1.f - cw) / 2.f / a0, -2.f * cw / a0, (1.f - alpha) / a0};
-        splitHigh_[k] = {(1.f + cw) / 2.f / a0, -(1.f + cw) / a0, (1.f + cw) / 2.f / a0, -2.f * cw / a0, (1.f - alpha) / a0};
-        // Low squared plus high squared of these sections is exactly this second-order allpass (same frequency, same Q).
-        splitAllpass_[k] = {(1.f - alpha) / a0, -2.f * cw / a0, 1.f, -2.f * cw / a0, (1.f - alpha) / a0};
+    for (unsigned bankIndex = 0; bankIndex < 2; ++bankIndex) {
+        auto& bank = coherenceBanks_[bankIndex];
+        bank.splits.assign(rooms_.size(), {});
+        const unsigned bands = bankIndex ? kFineBands : kCoherenceBands;
+        for (unsigned k = 0; k + 1 < bands; ++k) {
+            const float hz = bankIndex ? 100.f * std::pow(10.f, (float(k) + 0.5f) / 10.f) : kCoherenceCrossovers[k];
+            const float w = 2.f * kPi * std::min(hz, 0.45f * config.sampleRate) / config.sampleRate;
+            const float cw = std::cos(w), alpha = std::sin(w) / (2.f * 0.70710678f), a0 = 1.f + alpha;
+            bank.low[k] = {(1.f-cw)/2.f/a0, (1.f-cw)/a0, (1.f-cw)/2.f/a0, -2.f*cw/a0, (1.f-alpha)/a0};
+            bank.high[k] = {(1.f+cw)/2.f/a0, -(1.f+cw)/a0, (1.f+cw)/2.f/a0, -2.f*cw/a0, (1.f-alpha)/a0};
+            bank.allpass[k] = {(1.f-alpha)/a0, -2.f*cw/a0, 1.f, -2.f*cw/a0, (1.f-alpha)/a0};
+        }
+    }
+
+    // The sequential crossover tree has broad overlapping responses. Fit gains
+    // against its actual bilinear response, rather than mistaking centres for
+    // independent rectangular bands.
+    auto& fine = coherenceBanks_[1];
+    for (unsigned row = 0; row < kFineBands; ++row) {
+        const double f = std::min(100.0 * std::pow(10.0, row / 10.0), .45 * config.sampleRate);
+        double rest = 1.0;
+        for (unsigned k = 0; k + 1 < kFineBands; ++k) {
+            const double fc = std::min(100.0 * std::pow(10.0, (k + .5) / 10.0), .45 * config.sampleRate);
+            const double ratio = std::tan(kPi*f/config.sampleRate)/std::tan(kPi*fc/config.sampleRate);
+            const double low = 1.0 / (1.0 + std::pow(ratio, 4));
+            fine.response[row][k] = float(rest * low);
+            rest *= 1.0 - low;
+        }
+        fine.response[row][kFineBands-1] = float(rest);
     }
 
     std::size_t memory = 0;
@@ -156,10 +177,13 @@ void LateReverbNetwork::reset() {
     for (auto& send : roomSend_) send.fill(0.f);
     for (auto& send : roomSendOther_) send.fill(0.f);
     for (auto& input : linkInput_) input.fill(0.f);
+    for (auto& bank : coherenceBanks_) for (auto& split : bank.splits) split = {};
     for (Room& room : rooms_) {
         room.positions = {};
         room.designed = false;
         room.silentChunks = 0;
+        room.diffusePhase = 0.0;
+        room.diffuseSamples = 0;
         for (Filter& filter : room.filters) {
             filter.z1 = {};
             filter.z2 = {};
@@ -273,20 +297,49 @@ void LateReverbNetwork::apply(const AcousticSnapshot& snapshot) {
 
 void LateReverbNetwork::setCoherence(const float* coherence) {
     if (!coherence) {
-        binaural_.store(false, std::memory_order_release);
+        binaural_.store(0, std::memory_order_release);
         return;
     }
     for (std::uint32_t k = 0; k < kCoherenceBands; ++k)
-        coherence_[k].store(std::isfinite(coherence[k]) ? std::clamp(coherence[k], -1.f, 1.f) : 0.f, std::memory_order_relaxed);
-    binaural_.store(true, std::memory_order_release);
+        coherenceBanks_[0].coherence[k].store(std::isfinite(coherence[k]) ? std::clamp(coherence[k], -1.f, 1.f) : 0.f, std::memory_order_relaxed);
+    binaural_.store(1, std::memory_order_release);
+}
+
+void LateReverbNetwork::setThirdOctaveCoherence(const float* coherence) {
+    if (!coherence) { binaural_.store(0, std::memory_order_release); return; }
+    auto& bank = coherenceBanks_[1];
+    for (unsigned side = 0; side < 2; ++side) {
+        std::array<float, kFineBands> target{}, gains{};
+        for (unsigned k = 0; k < kFineBands; ++k) {
+            const float c = std::isfinite(coherence[k]) ? std::clamp(coherence[k], -1.f, 1.f) : 0.f;
+            target[k] = gains[k] = std::sqrt(.5f * (1.f + (side ? -c : c)));
+        }
+        for (unsigned iteration = 0; iteration < 10000; ++iteration) {
+            std::array<float, kFineBands> gradient{};
+            for (unsigned row = 0; row < kFineBands; ++row) {
+                float predicted = 0.f;
+                for (unsigned k = 0; k < kFineBands; ++k) predicted += bank.response[row][k] * gains[k];
+                for (unsigned k = 0; k < kFineBands; ++k) gradient[k] += bank.response[row][k] * (predicted-target[row]);
+            }
+            for (unsigned k = 0; k < kFineBands; ++k)
+                gains[k] = std::clamp(gains[k] - .2f * gradient[k], -3.f, 3.f);
+        }
+        for (unsigned k = 0; k < kFineBands; ++k)
+            (side ? bank.gainB[k] : bank.gainA[k]).store(gains[k], std::memory_order_relaxed);
+    }
+    binaural_.store(2, std::memory_order_release);
 }
 
 void LateReverbNetwork::binaural(std::uint32_t index, float* left, float* right, std::uint32_t frames) {
-    float a[kCoherenceBands], b[kCoherenceBands];
-    for (std::uint32_t k = 0; k < kCoherenceBands; ++k) {
-        const float c = coherence_[k].load(std::memory_order_relaxed);
-        a[k] = std::sqrt(0.5f * (1.f + c));
-        b[k] = std::sqrt(0.5f * (1.f - c));
+    const int mode = binaural_.load(std::memory_order_acquire);
+    if (!mode) return;
+    auto& bank = coherenceBanks_[mode - 1];
+    const unsigned bands = mode == 2 ? kFineBands : kCoherenceBands;
+    float a[kFineBands], b[kFineBands];
+    for (std::uint32_t k = 0; k < bands; ++k) {
+        const float c = bank.coherence[k].load(std::memory_order_relaxed);
+        a[k] = mode == 2 ? bank.gainA[k].load(std::memory_order_relaxed) : std::sqrt(0.5f * (1.f + c));
+        b[k] = mode == 2 ? bank.gainB[k].load(std::memory_order_relaxed) : std::sqrt(0.5f * (1.f - c));
     }
     const auto section = [](const Biquad& q, Section& s, float x) {
         const float y = q.b0 * x + s.z1;
@@ -294,22 +347,34 @@ void LateReverbNetwork::binaural(std::uint32_t index, float* left, float* right,
         s.z2 = q.b2 * x - q.a2 * y;
         return y;
     };
-    std::array<Split, 2>& split = splits_[index];
+    std::array<Split, 2>& split = bank.splits[index];
     for (std::uint32_t n = 0; n < frames; ++n) {
         float shaped[2];
-        const float input[2] = {left[n], right[n]};
+        float input[2] = {left[n], right[n]};
+        if (mode == 2) {
+            // Orthogonal rotation shares the narrowband modal power between the two
+            // output projections without changing instantaneous energy or feedback.
+            auto& phase = rooms_[index].diffusePhase;
+            const bool reverse = ((rooms_[index].diffuseSamples++ / std::uint64_t(config_.sampleRate)) & 1) != 0;
+            const float cs = std::cos(phase), sn = std::sin(phase);
+            input[0] = cs * left[n] + sn * right[n];
+            input[1] = -sn * left[n] + cs * right[n];
+            phase += (reverse ? -1.0 : 1.0) * 2.0 * kPi * 17.3 / config_.sampleRate;
+            if (phase < 0.0) phase += 2.0 * kPi;
+            if (phase >= 2.0 * kPi) phase -= 2.0 * kPi;
+        }
         const float* gains[2] = {a, b};
         for (std::uint32_t c = 0; c < 2; ++c) {
             float rest = input[c], sum = 0.f;
             std::uint32_t compensation = 0;
-            for (std::uint32_t k = 0; k + 1 < kCoherenceBands; ++k) {
+            for (std::uint32_t k = 0; k + 1 < bands; ++k) {
                 auto& st = split[c].stages[k];
-                float low = section(splitLow_[k], st[1], section(splitLow_[k], st[0], rest));
-                rest = section(splitHigh_[k], st[3], section(splitHigh_[k], st[2], rest));
-                for (std::uint32_t j = k + 1; j + 1 < kCoherenceBands; ++j) low = section(splitAllpass_[j], split[c].allpass[compensation++], low);
+                float low = section(bank.low[k], st[1], section(bank.low[k], st[0], rest));
+                rest = section(bank.high[k], st[3], section(bank.high[k], st[2], rest));
+                for (std::uint32_t j = k + 1; j + 1 < bands; ++j) low = section(bank.allpass[j], split[c].allpass[compensation++], low);
                 sum += gains[c][k] * low;
             }
-            shaped[c] = sum + gains[c][kCoherenceBands - 1] * rest;
+            shaped[c] = sum + gains[c][bands - 1] * rest;
         }
         left[n] = shaped[0] + shaped[1];
         right[n] = shaped[0] - shaped[1];

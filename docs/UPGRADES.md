@@ -15,7 +15,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 1.7 Motion | Prediction and filtering have synthetic tests. Sensor verification pending. |
 | 1.8 Hardware | Desk listening, route latency, seat, calibration and CPU versus Metal comparisons pending. |
 | 1.9 M3 | [Profile matrix](PERFORMANCE.md) exercised on M5. Base M3 measurements and budgets pending. M5 timings apply only to the M5. |
-| 2.1–2.2 Late field | Measure frequency-dependent coherence and the convolution tail separately. |
+| 2.1–2.2 Late field | [Opt-in diffuse tail and convolution decoder](LATE_FIELD.md) meet the third-octave target in three offline fixtures. Listening pending. |
 | 2.3 Workers | Requires base M3 baseline before parallel scheduling. |
 | 2.4–2.7 Propagation | Shared reflections, near field, air loss and speaker cancellation under evaluation. |
 | 2.8 HRTF tools | Verify independent builds against pinned inputs before replacing assets. |

@@ -58,6 +58,7 @@ public:
     // (a^2 - b^2) the given interaural coherence per band, so the tail reaches the ears as a diffuse field would through the listener's
     // HRTF set, with its level unchanged. Null returns to the two orthogonal outputs. Any thread; the render picks it up at its next chunk.
     void setCoherence(const float* coherence);
+    void setThirdOctaveCoherence(const float* coherence);
 
     // Delay memory in one room's network, in samples.
     std::uint32_t totalDelay(std::uint32_t room) const;
@@ -83,6 +84,8 @@ private:
         float totalDelay = 0.f;
         float inputGain = 0.f;
         std::uint32_t silentChunks = 0;
+        double diffusePhase = 0.0;
+        std::uint64_t diffuseSamples = 0;
     };
     struct Link {
         bool active = false;
@@ -101,13 +104,18 @@ private:
     struct Section {float z1 = 0.f, z2 = 0.f;};
     // The crossover tree's bands, each low band then taken through the allpass of every later crossover (a Linkwitz-Riley low plus
     // high is that allpass), so all bands leave with the same phase and their sum stays flat where neighbouring bands overlap.
-    static constexpr std::uint32_t kCompensations = (kCoherenceBands - 2) * (kCoherenceBands - 1) / 2;
-    struct Split {std::array<std::array<Section, 4>, kCoherenceBands - 1> stages{}; std::array<Section, kCompensations> allpass{};};
+    static constexpr std::uint32_t kFineBands = 21;
+    static constexpr std::uint32_t kCompensations = (kFineBands - 2) * (kFineBands - 1) / 2;
+    struct Split {std::array<std::array<Section, 4>, kFineBands - 1> stages{}; std::array<Section, kCompensations> allpass{};};
+    struct CoherenceBank {
+        std::array<Biquad, kFineBands - 1> low{}, high{}, allpass{};
+        std::vector<std::array<Split, 2>> splits;
+        std::array<std::atomic<float>, kFineBands> coherence{}, gainA{}, gainB{};
+        std::array<std::array<float, kFineBands>, kFineBands> response{};
+    };
     void binaural(std::uint32_t room, float* left, float* right, std::uint32_t frames);
-    std::array<Biquad, kCoherenceBands - 1> splitLow_{}, splitHigh_{}, splitAllpass_{};
-    std::vector<std::array<Split, 2>> splits_;
-    std::array<std::atomic<float>, kCoherenceBands> coherence_{};
-    std::atomic<bool> binaural_{false};
+    std::array<CoherenceBank, 2> coherenceBanks_;
+    std::atomic<int> binaural_{0}; // 0 bypass, 1 legacy, 2 third octave
 
     LateReverbConfig config_;
     std::vector<Room> rooms_;
