@@ -8,7 +8,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 |---|---|
 | 1.1 Apple headphones | Isolated PHASE evaluation pending. Production requires processing parity and Apple headphone verification. |
 | 1.2 Listening checks | Eleven level-matched comparisons and device-specific verdicts pending. |
-| 1.3 Output | Fixed-device baseline. Recovery and conversion pending. |
+| 1.3 Output | [Configured output](OUTPUT.md) adds recovery and conversion. Offline converter checks pass. Hardware transitions pending. |
 | 1.4 Profiles | Headphones, built-in speakers, desk stereo, external sub and discrete 2.1 pending. |
 | 1.5 Output processing | Studio uses additional bus processors. Unified chain pending. |
 | 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Live examples and Swift coverage pending. |

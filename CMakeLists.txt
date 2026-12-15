@@ -77,6 +77,13 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     # A dylib, because interposing only works from one. It counts allocations and blocking calls on one chosen thread.
     add_library(marathon_spatial_rt_probe SHARED tests/core/RtProbe.cpp)
     target_compile_features(marathon_spatial_rt_probe PRIVATE cxx_std_20)
+    add_executable(marathon_spatial_output_route_tests tests/output_route_tests.cpp)
+    target_include_directories(marathon_spatial_output_route_tests PRIVATE src)
+    target_compile_features(marathon_spatial_output_route_tests PRIVATE cxx_std_20)
+    target_compile_options(marathon_spatial_output_route_tests PRIVATE -UNDEBUG)
+    add_test(NAME marathon_spatial_output_route COMMAND marathon_spatial_output_route_tests)
+    set_tests_properties(marathon_spatial_output_route PROPERTIES LABELS "cpu;audio" TIMEOUT 30)
+
     add_executable(marathon_spatial_core_tests tests/core/CoreTests.cpp)
     target_include_directories(marathon_spatial_core_tests PRIVATE src tests/core)
     target_compile_features(marathon_spatial_core_tests PRIVATE cxx_std_20)

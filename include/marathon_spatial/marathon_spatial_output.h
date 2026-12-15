@@ -33,6 +33,50 @@ ms_status ms_output_device_sub_channel(const char* device_uid, int32_t* channel)
    A speaker engine plays engine channel c on device channel c when the device has a channel for each; otherwise, like a headphone engine,
    it plays stereo on the first two (a speaker engine folded down), and a mono device takes the mid signal. */
 ms_status ms_output_create(ms_engine* engine, const char* device_uid, ms_output** output);
+/* Opt-in robust output. Calls on one serialized control thread; service every 250 ms, also while stopped.
+   NULL UID follows the default. Non-NULL UID stays pinned and retries that same device after loss.
+   Existing create/stats ABI and strict matching-rate behavior are unchanged. */
+typedef enum ms_output_policy { MS_OUTPUT_AUTOMATIC = 0, MS_OUTPUT_FORCE_NATIVE = 1, MS_OUTPUT_FORCE_PHASE = 2 } ms_output_policy;
+typedef enum ms_output_transport { MS_TRANSPORT_UNKNOWN = 0, MS_TRANSPORT_BUILT_IN, MS_TRANSPORT_USB,
+    MS_TRANSPORT_BLUETOOTH, MS_TRANSPORT_AIRPLAY, MS_TRANSPORT_HDMI, MS_TRANSPORT_OTHER } ms_output_transport;
+typedef enum ms_output_device_class { MS_DEVICE_UNKNOWN = 0, MS_DEVICE_BUILT_IN_SPEAKERS,
+    MS_DEVICE_HEADPHONES, MS_DEVICE_STEREO, MS_DEVICE_TRUE_2_1, MS_DEVICE_MULTICHANNEL } ms_output_device_class;
+typedef struct ms_output_config {
+    const char* device_uid;
+    ms_output_policy policy;
+    uint32_t allow_sample_rate_conversion;
+} ms_output_config;
+typedef struct ms_output_device_info {
+    ms_output_transport transport;
+    ms_output_device_class classification;
+    uint32_t channels;
+    float sample_rate;
+    uint32_t degraded_bluetooth; /* Observed mono or <=24 kHz Bluetooth; call-profile suspicion, not codec proof. */
+    uint32_t apple_spatial_support_verified; /* Always 0 until a capability API proves support. */
+    char reason[192];
+} ms_output_device_info;
+enum { MS_OUTPUT_EVENT_ROUTE_CHANGED = 1, MS_OUTPUT_EVENT_DEVICE_LOST = 2,
+    MS_OUTPUT_EVENT_RATE_CHANGED = 4, MS_OUTPUT_EVENT_BLUETOOTH_DEGRADED = 8,
+    MS_OUTPUT_EVENT_RECOVERED = 16, MS_OUTPUT_EVENT_BLUETOOTH_RESTORED = 32 };
+typedef struct ms_output_route_info {
+    ms_output_device_info device;
+    ms_output_policy active_policy; /* Automatic currently selects native; PHASE is gated out. */
+    uint32_t available;
+    uint32_t events; /* Last service call; not consumed by readback. */
+    uint64_t generation;
+    float engine_sample_rate;
+    uint32_t converting;
+    uint32_t device_latency_frames; /* Device-rate units. */
+    uint32_t converter_latency_frames; /* Engine-rate units. */
+    double total_latency_seconds;
+    char reason[192];
+} ms_output_route_info;
+void ms_output_config_init(ms_output_config* config);
+ms_status ms_output_create_configured(ms_engine* engine, const ms_output_config* config, ms_output** output);
+ms_status ms_output_service(ms_output* output);
+void ms_output_get_route_info(const ms_output* output, ms_output_route_info* info);
+ms_status ms_output_classify_device(const char* device_uid, ms_output_device_info* info);
+
 ms_status ms_output_start(ms_output* output);
 ms_status ms_output_stop(ms_output* output);
 void ms_output_destroy(ms_output* output);
