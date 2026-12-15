@@ -71,9 +71,6 @@ public final class EngineInstance {
     private var stereoBuffers: [UUID: (left: ms_buffer, right: ms_buffer)] = [:]
     /// Plain stereo (stereo beds) mixes here, apart from the spatial render, so the virtualizer touches only it.
     private var stereoBus: ms_bus = 0
-    nonisolated(unsafe) private var loudnessComp: OpaquePointer?
-    nonisolated(unsafe) private var masterChain: OpaquePointer?
-    nonisolated(unsafe) private var virtualizer: OpaquePointer?
     /// The dynamics last handed to the engine, so an unrelated edit does not restart them.
     private var dynamicsKey: String?
     private var buffers: [Content: (buffer: ms_buffer, frames: UInt64)] = [:]
@@ -82,7 +79,6 @@ public final class EngineInstance {
     private var physics: [OpaquePointer] = []
     private var hrtfID: String??
     private var hrtfWidth: Double?
-    nonisolated(unsafe) private var roomFloor: OpaquePointer?
     /// The selected HRTF set's diffuse-field coherence at the room floor's octave centres, for a matched room's tail.
     private var hrtfCoherence: [Float]?
     /// The coherence the floor was last given; nil is the library's original fixed crossover.
@@ -96,6 +92,7 @@ public final class EngineInstance {
     private var crosstalk: ms_crosstalk_params?
     /// The speaker calibration last handed to the engine, nil when none is on.
     private var speakerCalibration: SpeakerCalibration?
+    private var calibratedOutput: OutputMode?
     private var seat: Float = 0
     private var steeredSeat: Float = 0
     private var trackedHead = ms_head_position()
@@ -145,21 +142,6 @@ public final class EngineInstance {
         self.limiter = limiter
         try check(ms_bus_create(engine, masterBus, &reverbBus), "Creating the reverb bus")
         try check(ms_bus_create(engine, masterBus, &stereoBus), "Creating the stereo bus")
-        var floor: OpaquePointer?
-        try check(ms_room_floor_create(Float(rate), nil, &floor), "Creating the room floor")
-        roomFloor = floor
-        var compDesc = ms_loudness_comp_desc(sample_rate: Float(rate), channels: 2)
-        var comp: OpaquePointer?
-        try check(ms_loudness_comp_create(&compDesc, &comp), "Creating the loudness compensation")
-        loudnessComp = comp
-        masterChain = studio_master_chain_create(floor, comp)
-        var v = ms_virtualizer_desc()
-        ms_virtualizer_desc_default(&v)
-        v.sample_rate = Float(rate)
-        v.params.enabled = 0
-        var created: OpaquePointer?
-        try check(ms_virtualizer_create(&v, &created), "Creating the stereo virtualizer")
-        virtualizer = created
     }
 
     /// Whether this engine can take the configuration as it is; otherwise a new one must be built.
@@ -169,10 +151,6 @@ public final class EngineInstance {
 
     deinit {
         ms_engine_destroy(engine)
-        studio_master_chain_destroy(masterChain)
-        ms_loudness_comp_destroy(loudnessComp)
-        ms_virtualizer_release(virtualizer)
-        ms_room_floor_destroy(roomFloor)
         ms_apple_spatial_destroy(appleStage)
         physics.forEach { ms_physics_destroy($0) }
         retired.forEach { destroyAcoustics($0.acoustics, $0.reverb) }
@@ -181,6 +159,22 @@ public final class EngineInstance {
 
     public func apply(_ c: EngineConfiguration) throws {
         stereo = c.render.output == .stereo
+        if !appleBed {
+            let speakers: ms_output_profile_kind = switch c.render.speakerProfile {
+            case .builtIn: MS_PROFILE_BUILT_IN
+            case .externalSub: MS_PROFILE_EXTERNAL_SUB
+            case .discreteSub: MS_PROFILE_DISCRETE_2_1
+            default: MS_PROFILE_DESK_STEREO
+            }
+            let target = c.render.output == .binaural ? MS_PROFILE_HEADPHONES : speakers
+            try check(ms_engine_set_output_target(engine, target), "Choosing the physical output")
+            if target == MS_PROFILE_DISCRETE_2_1 {
+                var split = ms_bass_management(crossover_hz: 80, sub_gain_db: 0)
+                try check(ms_engine_set_bass_management(engine, &split), "Setting the discrete subwoofer crossover")
+            } else {
+                try check(ms_engine_set_bass_management(engine, nil), "Disabling the discrete subwoofer")
+            }
+        }
         try applySpeakerCalibration(c.render)
         try applyCrosstalk(c.render)
         try applyVirtualBass(c.render)
@@ -257,7 +251,7 @@ public final class EngineInstance {
         try check(ms_engine_set_output_eq(engine, &p), "Setting the headphone correction")
     }
 
-    /// The master bus's processor: the room floor on headphone output, and quiet-listening compensation, which follows the master
+    /// The engine owns both the room floor and quiet listening. Compensation follows the master
     /// volume (0 dB is the level the mix was made at). Nothing on leaves the bus without a processor, as before either existed.
     /// A matched room (headphones only) replaces the level with the room's own: its RT60, DRR, early reflections and top.
     private func applyMasterChain(_ render: RenderSettings, headTracked: Bool) throws {
@@ -272,16 +266,16 @@ public final class EngineInstance {
                 p = matched
                 roomMatched = true
             }
-            try check(ms_room_floor_set_params(roomFloor, &p), "Setting the room floor")
+            try check(ms_engine_set_room_floor(engine, &p), "Setting the room floor")
+        } else {
+            try check(ms_engine_set_room_floor(engine, nil), "Turning the room floor off")
         }
         let compOn = render.processing.quietListening
         var comp = OutputDSP.quietListeningParams(volumeDB: render.masterGainDB, enabled: compOn)
-        try check(ms_loudness_comp_set_params(loudnessComp, &comp), "Setting the loudness compensation")
-        studio_master_chain_set(masterChain, floorOn ? 1 : 0, compOn ? 1 : 0)
-        if floorOn || compOn {
-            try check(ms_bus_set_processor(engine, masterBus, studio_master_chain_process, UnsafeMutableRawPointer(masterChain)), "Connecting the master chain")
+        if compOn {
+            try check(ms_engine_set_loudness_comp(engine, &comp), "Setting quiet listening")
         } else {
-            try check(ms_bus_set_processor(engine, masterBus, nil, nil), "Disconnecting the master chain")
+            try check(ms_engine_set_loudness_comp(engine, nil), "Turning quiet listening off")
         }
     }
 
@@ -291,9 +285,9 @@ public final class EngineInstance {
         let want = roomMatched ? hrtfCoherence : nil
         guard want != floorCoherence else { return }
         if var c = want {
-            try check(ms_room_floor_set_coherence(roomFloor, &c), "Giving the room floor the HRTF set's coherence")
+            try check(ms_engine_set_room_coherence(engine, &c), "Giving the room floor the HRTF set's coherence")
         } else {
-            try check(ms_room_floor_set_coherence(roomFloor, nil), "Resetting the room floor's coherence")
+            try check(ms_engine_set_room_coherence(engine, nil), "Resetting the room floor's coherence")
         }
         floorCoherence = want
     }
@@ -341,15 +335,14 @@ public final class EngineInstance {
         let o = render.processing
         let on = render.output == .binaural && o.virtualizer
         var p = ms_virtualizer_params()
-        ms_virtualizer_get_params(virtualizer, &p)
+        ms_virtualizer_params_default(&p)
         p.angle_degrees = Float(min(45, max(10, o.virtualizerAngleDegrees)))
         p.room_mix = Float(min(1, max(0, o.virtualizerRoom)))
         p.enabled = on ? 1 : 0
-        try check(ms_virtualizer_set_params(virtualizer, &p), "Setting the stereo virtualizer")
         if on {
-            try check(ms_bus_set_processor(engine, stereoBus, studio_virtualizer_bus, UnsafeMutableRawPointer(virtualizer)), "Connecting the stereo virtualizer")
+            try check(ms_engine_set_virtualizer(engine, stereoBus, &p), "Setting the stereo virtualizer")
         } else {
-            try check(ms_bus_set_processor(engine, stereoBus, nil, nil), "Disconnecting the stereo virtualizer")
+            try check(ms_engine_set_virtualizer(engine, stereoBus, nil), "Turning the stereo virtualizer off")
         }
     }
 
@@ -367,7 +360,8 @@ public final class EngineInstance {
     /// Speakers. Nothing measured, or headphones, leaves both off (bit-identical output).
     private func applySpeakerCalibration(_ render: RenderSettings) throws {
         let wanted = render.speakerCalibration.flatMap { $0.applies(to: render.output) ? $0 : nil }
-        guard wanted != speakerCalibration else { return }
+        guard wanted != speakerCalibration || calibratedOutput != render.output else { return }
+        calibratedOutput = render.output
         speakerCalibration = wanted
         if appleBed { return }
         if let wanted {
@@ -598,7 +592,6 @@ public final class EngineInstance {
         // The engine keeps its own reference, and so does the virtualizer, which plays its speakers through the same head.
         defer { ms_hrtf_release(h) }
         try check(ms_engine_set_hrtf(engine, h), "Selecting the HRTF set")
-        try check(ms_virtualizer_set_hrtf(virtualizer, h), "Giving the virtualizer the HRTF set")
         let hz = RoomMatch.coherenceHz.filter { $0 < Float(rate) / 2 }
         var coherence = [Float](repeating: 0, count: hz.count)
         hrtfCoherence = hz.count == Int(MS_ROOM_COHERENCE_BANDS) && ms_hrtf_diffuse_coherence(h, hz, UInt32(hz.count), &coherence) == MS_OK ? coherence : nil

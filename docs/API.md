@@ -147,3 +147,48 @@ ms_output_start(output);
 
 `ms_engine_get_stats` reports levels, voice counts, overs and faults. `ms_engine_get_op_counts` counts render-side
 operations, which gives a budget that does not depend on the host machine's speed.
+
+## Physical output and common profiles
+
+Include `marathon_spatial_profile.h`. Legacy constructors keep their original behaviour.
+For a new headphone engine, select a profile, optionally adjust its values, then commit.
+
+```c
+ms_output_profile profile;
+if (ms_output_profile_init(MS_PROFILE_DESK_STEREO, &profile) == MS_OK) {
+    profile.crosstalk.enabled = 1;  // Only when the listener explicitly requests it.
+    if (ms_engine_apply_output_profile(engine, &profile) == MS_OK)
+        ms_engine_commit(engine);
+}
+```
+
+| Profile | Assumption |
+|---|---|
+| MS_PROFILE_HEADPHONES | One native binaural render. Disable extra headphone and system spatialization. |
+| MS_PROFILE_BUILT_IN | Generic narrow pair, 10° each side, 0.5 m. No per-model measurements implied. |
+| MS_PROFILE_DESK_STEREO | Desk pair, 30° each side, 0.8 m. |
+| MS_PROFILE_EXTERNAL_SUB | Two-channel output. The speakers manage the downstream subwoofer. |
+| MS_PROFILE_DISCRETE_2_1 | Dedicated L, R and sub channels, initially split at 80 Hz. |
+
+Use `ms_output_classify_device` for a recommendation before playback. Two reported channels alone do
+not identify a physical setup. Leave the choice to the listener on ambiguous USB or Bluetooth routes.
+Check `ms_output_device_sub_channel` before choosing discrete 2.1. A stereo render stays full range.
+For file rendering with a discrete sub use `ms_engine_render_2_1`, preserving its third output.
+
+A preset starts without dynamics, normalization, cancellation or virtual bass. The speaker path normally
+uses the stereo speaker layout. Enabling cancellation instead sends the binaural pair through the inverse
+speaker filters. Calibrated hosts can supply the measured plant via `ms_engine_set_crosstalk_speakers`.
+Hosts managing their own layouts and stages can declare only the physical destination with
+`ms_engine_set_output_target`. Submit profile edits on a serialized control thread, then commit.
+
+## Shared processing order
+
+A dedicated non-master plain stereo bus can use `ms_engine_set_virtualizer`. Never feed finished
+binaural audio into that bus. The engine follows HRTF changes and owns all processor lifetimes.
+The room floor mixes on the headphone master. Cancellation and virtual bass precede discrete bass
+management. Speaker calibration or headphone EQ precedes quiet listening (`ms_engine_set_loudness_comp`),
+linked dynamics, loudness normalization and the peak limiter. Hardware-rate conversion comes last.
+Use NULL to disable an optional stage. Incompatible setters return `MS_ERR_UNSUPPORTED` on configured
+destinations. The original standalone objects remain available.
+
+See [configured live output](OUTPUT.md) for route service, format changes and latency reporting.

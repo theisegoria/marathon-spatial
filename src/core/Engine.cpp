@@ -1485,6 +1485,10 @@ void mixBuses(ms_engine& e) {
         bus.gain = snap.gain;
         bus.primed = true;
         if (bus.processor) bus.processor(bus.user, bus.left, bus.right, B, e.frame);
+        if (i && i == e.stages.stereoBus && e.stages.headphones() && !e.speakers)
+            ms_virtualizer_process(e.virtualizer.get(), channels, B);
+        if (!i && e.stages.floor && e.stages.headphones())
+            ms_room_floor_process(e.floor.get(), bus.left, bus.right, B, e.frame);
         // The last gate before a shared sum: a bad child bus loses its own block, and the master keeps everything else.
         if (i != 0 && (!finiteBlock(bus.left, B) || !finiteBlock(bus.right, B))) {
             std::memset(bus.left, 0, B * sizeof(float));
@@ -1510,6 +1514,7 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
     e.triple.acquire();
     const std::uint32_t r = e.triple.readIndex();
     e.listener = &e.snapListener[r];
+    e.stages = e.snapStages[r];
     e.frameSources = e.snapSources[r].data();
     e.frameBeds = e.snapBeds[r].data();
     e.frameBuses = e.snapBuses[r].data();
@@ -1576,13 +1581,13 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
         }
         e.opReal += 3ull * F * B;
     } else {
-        cancelCrosstalk(e, master.left, master.right);
+        if (e.stages.speakers()) cancelCrosstalk(e, master.left, master.right);
         finals[0] = master.left;
         finals[1] = master.right;
     }
     // Virtual bass, on a finished pair only: harmonics of the band the speakers cannot play. Before the 2.1 split and the limiter.
     if (F == 2) {
-        const bool on = e.virtualBassOn.load(std::memory_order_acquire);
+        const bool on = e.stages.speakers() && e.virtualBassOn.load(std::memory_order_acquire);
         if (on) {
             if (!e.virtualBassRan) ms_virtual_bass_reset(e.virtualBass.get());
             ms_virtual_bass_process(e.virtualBass.get(), finals[0], finals[1], B);
@@ -1590,8 +1595,29 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
         }
         e.virtualBassRan = on;
     }
+    const bool legacy = e.stages.target == MS_PROFILE_LEGACY;
+    const auto splitSub = [&] {
+        // 2.1: a third channel for the subwoofer, split from the finished pair.
+        if (outCount == 3 && F == 2) {
+            float* sub = finals[2] = e.subMix.data();
+            if (e.bass && (legacy || e.stages.target == MS_PROFILE_DISCRETE_2_1)) {
+                vDSP_vadd(finals[0], 1, finals[1], 1, sub, 1, B);
+                for (auto& stage : e.bassLow) stage.process(sub, B);
+                applyRamp(sub, B, e.bassGainFrom, e.bassGain);
+                e.bassGainFrom = e.bassGain;
+                for (std::uint32_t c = 0; c < 2; ++c)
+                    for (auto& stage : e.bassHigh[c]) stage.process(finals[c], B);
+                e.opReal += 12ull * B;
+            } else {
+                std::memset(sub, 0, B * sizeof(float));
+            }
+            F = 3;
+        }
+    };
+    // Preserve the original ordering for engines without a configured target.
+    if (!legacy) splitSub();
     // Headphone correction, on a finished pair only.
-    if (F == 2) {
+    if (F == 2 && e.stages.headphones()) {
         const uint32_t seq = e.outputEqSequence.load(std::memory_order_acquire);
         if (seq != e.outputEqSeen && (seq & 1u) == 0) {
             const mspatial::core::OutputEqDesign copy = e.outputEqPending;
@@ -1613,31 +1639,25 @@ void renderBlock(ms_engine& e, float* const* outs, std::uint32_t outCount) {
             }
             e.opReal += 10ull * B * e.outputEq.count;
         }
-        for (uint32_t c = 0; c < 2; ++c) e.speakerCorrection.processFilters(c, finals[c], B, e.opReal);
     }
+    if (e.stages.speakers() && F >= 2 && F <= 3) {
+        for (uint32_t c = 0; c < (legacy ? 2u : F); ++c)
+            e.speakerCorrection.processFilters(c, finals[c], B, e.opReal);
+        if (!legacy)
+            for (uint32_t c = 0; c < F; ++c) e.speakerCorrection.processDelayGain(c, finals[c], B, e.opReal);
+    }
+    if (e.stages.compensation)
+        ms_loudness_comp_process(F == 3 && !e.fixedLayout ? e.quietSub.get() : e.quiet.get(), finals, B);
     // Output dynamics (linked compressor, loudness normalisation) and the BS.1770 meter, on every finished channel. Off, it only meters.
     if (e.dynamics) {
         ms_dynamics_process(e.dynamics.get(), finals, F, B);
         e.opReal += 12ull * F * B;
     }
-    // 2.1: a third channel for the subwoofer, split from the finished pair.
-    if (outCount == 3 && F == 2) {
-        float* sub = finals[2] = e.subMix.data();
-        if (e.bass) {
-            vDSP_vadd(finals[0], 1, finals[1], 1, sub, 1, B);
-            for (auto& stage : e.bassLow) stage.process(sub, B);
-            applyRamp(sub, B, e.bassGainFrom, e.bassGain);
-            e.bassGainFrom = e.bassGain;
-            for (std::uint32_t c = 0; c < 2; ++c)
-                for (auto& stage : e.bassHigh[c]) stage.process(finals[c], B);
-            e.opReal += 12ull * B;
-        } else {
-            std::memset(sub, 0, B * sizeof(float));
-        }
-        F = 3;
+    if (legacy) {
+        splitSub();
+        if (F <= 3)
+            for (uint32_t c = 0; c < F; ++c) e.speakerCorrection.processDelayGain(c, finals[c], B, e.opReal);
     }
-    if (F <= 3)
-        for (std::uint32_t c = 0; c < F; ++c) e.speakerCorrection.processDelayGain(c, finals[c], B, e.opReal);
     if (e.desc.limiter) {
         float peak = 0.0f;
         for (std::uint32_t c = 0; c < F; ++c) {

@@ -18,7 +18,7 @@
 #include "HeadLatency.hpp"
 #include "Speakers.hpp"
 #include "SpeakerCorrection.hpp"
-#include "marathon_spatial/marathon_spatial_bass.h"
+#include "marathon_spatial/marathon_spatial_profile.h"
 #include "marathon_spatial/marathon_spatial_dynamics.h"
 #include "hrtf/HrtfSet.hpp"
 
@@ -43,6 +43,13 @@ struct BedSnapshot {
 };
 struct BusSnapshot {
     float gain, highpass, lowpass;
+};
+struct OutputStages {
+    ms_output_profile_kind target{};
+    std::uint32_t stereoBus{};
+    bool floor{}, compensation{};
+    bool headphones() const { return target == MS_PROFILE_LEGACY || target == MS_PROFILE_HEADPHONES; }
+    bool speakers() const { return target != MS_PROFILE_HEADPHONES; }
 };
 struct ListenerSnapshot {
     Vec3 position, velocity, forward{0, 0, -1}, up{0, 1, 0};
@@ -235,6 +242,13 @@ struct ms_engine {
     std::vector<mspatial::core::BedSnapshot> workBeds;
     std::vector<mspatial::core::BusSnapshot> workBuses;
     mspatial::core::ListenerSnapshot workListener;
+    mspatial::core::OutputStages workStages, snapStages[3], stages;
+    std::atomic<ms_output_profile_kind> target{MS_PROFILE_LEGACY};
+    // Created once on the control thread. Published through the same snapshot as the buses.
+    std::unique_ptr<ms_virtualizer, decltype(&ms_virtualizer_release)> virtualizer{nullptr, ms_virtualizer_release};
+    std::unique_ptr<ms_room_floor, decltype(&ms_room_floor_destroy)> floor{nullptr, ms_room_floor_destroy};
+    using Compensation = std::unique_ptr<ms_loudness_comp, decltype(&ms_loudness_comp_destroy)>;
+    Compensation quiet{nullptr, ms_loudness_comp_destroy}, quietSub{nullptr, ms_loudness_comp_destroy};
     std::vector<mspatial::core::Command> pending;
     std::size_t pendingHead{};
     mspatial::hrtf::HrtfSet* currentSet{};

@@ -57,6 +57,16 @@ struct OutputInspector: View {
                 Text(virtualizerCaption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if project.render.output == .stereo || project.render.output == .speakers3D {
+                Picker("Speaker setup", selection: Binding(
+                    get: { project.render.speakerProfile },
+                    set: { if let choice = $0 { project.render.selectSpeakerProfile(choice) } else { project.render.speakerProfile = nil } }
+                )) {
+                    Text("Manual").tag(SpeakerProfile?.none)
+                    ForEach(SpeakerProfile.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }
+                if let profile = project.render.speakerProfile {
+                    Text(profile.assumption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 SpeakerCalibrationRows(render: $project.render, session: session)
             }
         }

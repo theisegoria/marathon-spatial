@@ -349,8 +349,37 @@ public struct CrosstalkSettings: Codable, Hashable, Sendable {
     public init() {}
 }
 
+public enum SpeakerProfile: String, Codable, CaseIterable, Sendable {
+    case builtIn, desk, externalSub, discreteSub
+    public var title: String {
+        switch self {
+        case .builtIn: "Mac speakers"
+        case .desk: "Desk stereo"
+        case .externalSub: "Stereo with speaker sub out"
+        case .discreteSub: "Discrete 2.1"
+        }
+    }
+    public var assumption: String {
+        switch self {
+        case .builtIn: "Generic Mac preset. Each speaker sits 10° off centre at 0.5 m."
+        case .desk: "Each speaker sits 30° off centre at 0.8 m."
+        case .externalSub: "Your speakers handle the crossover. The Mac sends two channels."
+        case .discreteSub: "80 Hz crossover on a detected sub channel. Two-channel devices stay full range."
+        }
+    }
+}
+
 public struct RenderSettings: Codable, Hashable, Sendable {
     public var output: OutputMode = .binaural
+    /// Nil retains saved geometry and leaves bass management off.
+    public var speakerProfile: SpeakerProfile?
+    public mutating func selectSpeakerProfile(_ choice: SpeakerProfile) {
+        speakerProfile = choice
+        let preset: SpeakerPlacement = choice == .builtIn ? .laptop : .desk
+        crosstalkSettings.spanDegrees = preset.spanDegrees
+        crosstalkSettings.distanceMetres = preset.distanceMetres
+        virtualBassCutoffHz = choice == .builtIn ? 160 : 90
+    }
     /// nil selects the library's default set.
     public var hrtfSet: String?
     /// 1 to 3.

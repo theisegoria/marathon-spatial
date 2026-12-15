@@ -250,6 +250,128 @@ void ms_crosstalk_params_follow_head(ms_crosstalk_params* p, const ms_head_posit
     p->head_z_m = std::clamp(head->z_m - D, -std::max(0.0f, D * std::cos(span) - 0.3f), 0.4f);
 }
 
+ms_status ms_output_profile_init(ms_output_profile_kind kind, ms_output_profile* p) {
+    if (!p || kind < MS_PROFILE_HEADPHONES || kind > MS_PROFILE_DISCRETE_2_1) return MS_ERR_INVALID_ARGUMENT;
+    *p = {};
+    p->kind = kind;
+    ms_crosstalk_params_default(&p->crosstalk);
+    p->crosstalk.enabled = 0;
+    p->crosstalk.speaker_span_degrees = kind == MS_PROFILE_BUILT_IN ? 10 : 30;
+    p->crosstalk.listener_distance_m = kind == MS_PROFILE_BUILT_IN ? 0.5f : 0.8f;
+    ms_virtual_bass_params_preset(kind == MS_PROFILE_BUILT_IN ? MS_VIRTUAL_BASS_LAPTOP : MS_VIRTUAL_BASS_DESKTOP, &p->virtual_bass);
+    p->virtual_bass.amount = 0;
+    ms_dynamics_params_preset(MS_DYNAMICS_OFF, &p->dynamics);
+    if (kind == MS_PROFILE_DISCRETE_2_1) p->crossover = {80, 0};
+    switch (kind) {
+    case MS_PROFILE_HEADPHONES: p->assumption = "Binaural headphones. Disable any additional spatial effects."; break;
+    case MS_PROFILE_BUILT_IN: p->assumption = "Generic laptop speakers at 10 degrees per side, 0.5 m away."; break;
+    case MS_PROFILE_DESK_STEREO: p->assumption = "Stereo pair at 30 degrees per side, 0.8 m away."; break;
+    case MS_PROFILE_EXTERNAL_SUB: p->assumption = "Stereo pair with downstream subwoofer. Speakers handle bass."; break;
+    default: p->assumption = "Independent left, right and sub channels. Initial crossover 80 Hz."; break;
+    }
+    return MS_OK;
+}
+
+ms_status ms_engine_set_output_target(ms_engine* e, ms_output_profile_kind kind) {
+    if (!e || kind < MS_PROFILE_LEGACY || kind > MS_PROFILE_DISCRETE_2_1) return MS_ERR_INVALID_ARGUMENT;
+    if (e->fixedLayout && kind != MS_PROFILE_LEGACY) return MS_ERR_UNSUPPORTED;
+    Guard guard(e);
+    e->workStages.target = kind;
+    e->target.store(kind, std::memory_order_release);
+    return MS_OK;
+}
+
+ms_status ms_engine_apply_output_profile(ms_engine* e, const ms_output_profile* p) {
+    if (!e || !p || p->kind < MS_PROFILE_HEADPHONES || p->kind > MS_PROFILE_DISCRETE_2_1 ||
+        ms_dynamics_params_validate(&p->dynamics) != MS_OK) return MS_ERR_INVALID_ARGUMENT;
+    const bool headphones = p->kind == MS_PROFILE_HEADPHONES;
+    const bool sub = p->kind == MS_PROFILE_DISCRETE_2_1;
+    if (headphones && (p->virtual_bass.amount || p->crosstalk.enabled)) return MS_ERR_UNSUPPORTED;
+    if (!sub && p->crossover.crossover_hz) return MS_ERR_UNSUPPORTED;
+    if (sub && (!(p->crossover.crossover_hz >= 20 && p->crossover.crossover_hz <= 300) ||
+                !(p->crossover.sub_gain_db >= -24 && p->crossover.sub_gain_db <= 12))) return MS_ERR_INVALID_ARGUMENT;
+    ms_status status = ms_engine_set_output_target(e, p->kind);
+    if (status != MS_OK) return status;
+    ms_speaker_layout stereo{};
+    ms_speaker_layout_preset(MS_SPEAKERS_STEREO, &stereo);
+    const bool cancel = p->crosstalk.enabled != 0;
+    if ((status = ms_engine_set_crosstalk(e, cancel ? &p->crosstalk : nullptr)) != MS_OK) return status;
+    if ((status = ms_engine_set_speaker_layout(e, headphones || cancel ? nullptr : &stereo)) != MS_OK) return status;
+    if ((status = ms_engine_set_bass_management(e, sub ? &p->crossover : nullptr)) != MS_OK) return status;
+    if ((status = ms_engine_set_virtual_bass(e, p->virtual_bass.amount ? &p->virtual_bass : nullptr)) != MS_OK) return status;
+    return ms_engine_set_dynamics(e, &p->dynamics);
+}
+
+ms_status ms_engine_set_virtualizer(ms_engine* e, ms_bus bus, const ms_virtualizer_params* p) {
+    if (!e) return MS_ERR_INVALID_ARGUMENT;
+    Guard guard(e);
+    if (!p) { e->workStages.stereoBus = 0; return MS_OK; }
+    if (!e->workStages.headphones() || e->currentLayout) return MS_ERR_UNSUPPORTED;
+    std::uint32_t index;
+    if (!validSlot(e->busSlots, bus, index) || index == 0) return MS_ERR_INVALID_ARGUMENT;
+    if (!e->virtualizer) {
+        ms_virtualizer_desc d;
+        ms_virtualizer_desc_default(&d);
+        d.sample_rate = e->rate;
+        d.params = *p;
+        d.hrtf = asHandle(e->currentSet);
+        ms_virtualizer* v{};
+        const auto status = ms_virtualizer_create(&d, &v);
+        if (status != MS_OK) return status;
+        e->virtualizer.reset(v);
+    } else {
+        const auto status = ms_virtualizer_set_params(e->virtualizer.get(), p);
+        if (status != MS_OK) return status;
+    }
+    e->workStages.stereoBus = index;
+    return MS_OK;
+}
+
+ms_status ms_engine_set_room_floor(ms_engine* e, const ms_room_floor_params* p) {
+    if (!e) return MS_ERR_INVALID_ARGUMENT;
+    Guard guard(e);
+    if (!p) { e->workStages.floor = false; return MS_OK; }
+    if (!e->workStages.headphones()) return MS_ERR_UNSUPPORTED;
+    if (!e->floor) {
+        ms_room_floor* floor{};
+        const auto status = ms_room_floor_create(e->rate, p, &floor);
+        if (status != MS_OK) return status;
+        e->floor.reset(floor);
+    } else {
+        const auto status = ms_room_floor_set_params(e->floor.get(), p);
+        if (status != MS_OK) return status;
+    }
+    e->workStages.floor = true;
+    return MS_OK;
+}
+
+ms_status ms_engine_set_room_coherence(ms_engine* e, const float* c) {
+    if (!e) return MS_ERR_INVALID_ARGUMENT;
+    Guard guard(e);
+    if (!e->floor) return c ? MS_ERR_INVALID_ARGUMENT : MS_OK;
+    return ms_room_floor_set_coherence(e->floor.get(), c);
+}
+
+ms_status ms_engine_set_loudness_comp(ms_engine* e, const ms_loudness_comp_params* p) {
+    if (!e) return MS_ERR_INVALID_ARGUMENT;
+    Guard guard(e);
+    if (!p) { e->workStages.compensation = false; return MS_OK; }
+    const auto set = [&](ms_engine::Compensation& slot, uint32_t channels) {
+        if (!slot) {
+            ms_loudness_comp_desc d{e->rate, channels};
+            ms_loudness_comp* comp{};
+            const auto status = ms_loudness_comp_create(&d, &comp);
+            if (status != MS_OK) return status;
+            slot.reset(comp);
+        }
+        return ms_loudness_comp_set_params(slot.get(), p);
+    };
+    auto status = set(e->quiet, e->fixedLayout ? e->desc.speakers.count : 2);
+    if (status == MS_OK && !e->fixedLayout) status = set(e->quietSub, 3);
+    if (status == MS_OK) e->workStages.compensation = true;
+    return status;
+}
+
 ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* params) {
     return ms_engine_set_crosstalk_at(engine, params, 0);
 }
@@ -257,6 +379,7 @@ ms_status ms_engine_set_crosstalk(ms_engine* engine, const ms_crosstalk_params* 
 ms_status ms_engine_set_crosstalk_at(ms_engine* engine, const ms_crosstalk_params* params, uint64_t measuredHostTime) {
     if (!engine) return MS_ERR_INVALID_ARGUMENT;
     ms_engine& e = *engine;
+    if (params && params->enabled && e.target.load() == MS_PROFILE_HEADPHONES) return MS_ERR_UNSUPPORTED;
     if (e.fixedLayout) return params && params->enabled ? MS_ERR_UNSUPPORTED : MS_OK;
     // Designed before the lock: it takes a few milliseconds, and nothing it reads changes after creation.
     std::unique_ptr<mspatial::core::CrosstalkFilter> filter;
@@ -335,6 +458,7 @@ ms_status ms_engine_set_speaker_layout(ms_engine* engine, const ms_speaker_layou
 
 ms_status ms_engine_set_virtual_bass(ms_engine* engine, const ms_virtual_bass_params* params) {
     if (!engine || !engine->virtualBass) return MS_ERR_INVALID_ARGUMENT;
+    if (params && engine->target.load() == MS_PROFILE_HEADPHONES) return MS_ERR_UNSUPPORTED;
     if (params) {
         const ms_status status = ms_virtual_bass_set_params(engine->virtualBass.get(), params);
         if (status != MS_OK) return status;
@@ -347,6 +471,8 @@ ms_status ms_engine_set_bass_management(ms_engine* engine, const ms_bass_managem
     if (!engine) return MS_ERR_INVALID_ARGUMENT;
     ms_engine& e = *engine;
     if (params) {
+        const auto kind = e.target.load();
+        if (kind != MS_PROFILE_LEGACY && kind != MS_PROFILE_DISCRETE_2_1) return MS_ERR_UNSUPPORTED;
         if (!(params->crossover_hz >= 20.0f && params->crossover_hz <= 300.0f) || !(params->sub_gain_db >= -24.0f && params->sub_gain_db <= 12.0f))
             return MS_ERR_INVALID_ARGUMENT;
         if (e.fixedLayout) return MS_ERR_UNSUPPORTED;
@@ -591,6 +717,7 @@ ms_status ms_engine_commit(ms_engine* engine) {
     }
     const std::uint32_t w = e.triple.writeIndex();
     e.snapListener[w] = e.workListener;
+    e.snapStages[w] = e.workStages;
     std::copy(e.workSources.begin(), e.workSources.begin() + static_cast<std::ptrdiff_t>(e.highestSource), e.snapSources[w].data());
     std::copy(e.workBeds.begin(), e.workBeds.end(), e.snapBeds[w].data());
     std::copy(e.workBuses.begin(), e.workBuses.end(), e.snapBuses[w].data());
@@ -745,6 +872,10 @@ ms_status ms_engine_set_hrtf(ms_engine* engine, ms_hrtf* hrtf) {
         Guard guard(engine);
         try {
             if (const ms_status status = selectHrtf(*engine, asSet(hrtf)); status != MS_OK) return status;
+            if (engine->virtualizer) {
+                const auto status = ms_virtualizer_set_hrtf(engine->virtualizer.get(), hrtf);
+                if (status != MS_OK) return status;
+            }
         } catch (const std::bad_alloc&) {
             return MS_ERR_OUT_OF_MEMORY;
         }

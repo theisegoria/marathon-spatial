@@ -74,6 +74,7 @@ extern "C" ms_status ms_output_eq_parse(const char* text, ms_output_eq* eq) {
 extern "C" ms_status ms_engine_set_output_eq(ms_engine* engine, const ms_output_eq* eq) {
     if (!engine) return MS_ERR_INVALID_ARGUMENT;
     ms_engine& e = *engine;
+    if (eq && e.target.load() > MS_PROFILE_HEADPHONES) return MS_ERR_UNSUPPORTED;
     mspatial::core::OutputEqDesign design{};
     if (eq) {
         if (eq->count > MS_MAX_OUTPUT_EQ || !std::isfinite(eq->preamp_db) || std::fabs(eq->preamp_db) > 24.0f) return MS_ERR_INVALID_ARGUMENT;

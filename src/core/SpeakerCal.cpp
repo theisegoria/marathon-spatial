@@ -892,6 +892,7 @@ extern "C" ms_status ms_speaker_correction_from_cal(const ms_speaker_cal_result*
 extern "C" ms_status ms_engine_set_speaker_correction(ms_engine* engine, const ms_speaker_correction* in) {
     if (!engine) return MS_ERR_INVALID_ARGUMENT;
     ms_engine& e = *engine;
+    if (in && e.target.load() == MS_PROFILE_HEADPHONES) return MS_ERR_UNSUPPORTED;
     if (e.fixedLayout) return in ? MS_ERR_UNSUPPORTED : MS_OK;
     using namespace mspatial::core;
     SpeakerCorrectionDesign d{};

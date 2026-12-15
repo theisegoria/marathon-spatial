@@ -9,8 +9,8 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 1.1 Apple headphones | [Isolated PHASE probe](PHASE.md) compiles. Both dry runs passed. Production requires processing parity and Apple headphone verification. |
 | 1.2 Listening checks | [Eleven matched pairs](LISTENING_CHECKS.md) verified offline. Studio records local blind verdicts. Listener evidence pending. |
 | 1.3 Output | [Configured output](OUTPUT.md) adds recovery and conversion. Offline converter checks pass. Hardware transitions pending. |
-| 1.4 Profiles | Headphones, built-in speakers, desk stereo, external sub and discrete 2.1 pending. |
-| 1.5 Output processing | Studio uses additional bus processors. Unified chain pending. |
+| 1.4 Profiles | Five profiles and incompatible-stage checks pass offline. Device verification pending. |
+| 1.5 Output processing | Studio uses the engine-owned output chain. Legacy standalone APIs remain available. |
 | 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Live examples and Swift coverage pending. |
 | 1.7 Motion | Prediction and filtering have synthetic tests. Sensor verification pending. |
 | 1.8 Hardware | Desk listening, route latency, seat, calibration and CPU versus Metal comparisons pending. |
