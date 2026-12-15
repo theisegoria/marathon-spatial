@@ -117,6 +117,62 @@ public final class SpatialEngine: @unchecked Sendable {
 
     public func commit() throws { try check(ms_engine_commit(handle)) }
 
+    /// Apply on the control thread. Commit after setting any overrides.
+    public func apply(_ profile: OutputProfile, cancellation: Bool = false) throws {
+        var p = try profile.settings()
+        p.crosstalk.enabled = cancellation ? 1 : 0
+        try check(ms_engine_apply_output_profile(handle, &p))
+    }
+
+    public func setQuietListening(volumeDB: Float?) throws {
+        guard let volumeDB else { return try check(ms_engine_set_loudness_comp(handle, nil)) }
+        var p = ms_loudness_comp_params()
+        ms_loudness_comp_params_default(&p)
+        p.listening_phon = ms_loudness_comp_phon_for_volume(p.reference_phon, volumeDB)
+        try check(ms_engine_set_loudness_comp(handle, &p))
+    }
+
+    public func setVirtualizer(on stereoBus: Bus, angle: Float? = 30, roomMix: Float = 0.25) throws {
+        guard let angle else { return try check(ms_engine_set_virtualizer(handle, stereoBus.id, nil)) }
+        var p = ms_virtualizer_params()
+        ms_virtualizer_params_default(&p)
+        p.angle_degrees = angle
+        p.room_mix = roomMix
+        try check(ms_engine_set_virtualizer(handle, stereoBus.id, &p))
+    }
+
+    public func setRoomFloor(_ parameters: ms_room_floor_params?) throws {
+        guard var parameters else { return try check(ms_engine_set_room_floor(handle, nil)) }
+        try check(ms_engine_set_room_floor(handle, &parameters))
+    }
+
+    public func setVirtualBass(_ parameters: ms_virtual_bass_params?) throws {
+        guard var parameters else { return try check(ms_engine_set_virtual_bass(handle, nil)) }
+        try check(ms_engine_set_virtual_bass(handle, &parameters))
+    }
+
+    public func setHeadphoneEQ(_ parameters: ms_output_eq?) throws {
+        guard var parameters else { return try check(ms_engine_set_output_eq(handle, nil)) }
+        try check(ms_engine_set_output_eq(handle, &parameters))
+    }
+
+    public func setSpeakerCorrection(_ parameters: ms_speaker_correction?) throws {
+        guard var parameters else { return try check(ms_engine_set_speaker_correction(handle, nil)) }
+        try check(ms_engine_set_speaker_correction(handle, &parameters))
+    }
+
+    public func setDynamics(_ parameters: ms_dynamics_params?) throws {
+        guard var parameters else { return try check(ms_engine_set_dynamics(handle, nil)) }
+        try check(ms_engine_set_dynamics(handle, &parameters))
+    }
+
+    public func setHeadPrediction(enabled: Bool) throws {
+        var p = ms_head_prediction()
+        ms_head_prediction_default(&p)
+        p.enabled = enabled ? 1 : 0
+        try check(ms_engine_set_head_prediction(handle, &p))
+    }
+
     public func setHRTF(_ set: HRTF) throws {
         try check(ms_engine_set_hrtf(handle, set.handle))
         hrtf = set
@@ -260,10 +316,66 @@ public final class SpatialEngine: @unchecked Sendable {
     }
 }
 
+public enum OutputProfile: CaseIterable, Sendable {
+    case headphones, builtIn, deskStereo, externalSub, discreteSub
+
+    public func settings() throws -> ms_output_profile {
+        let kind: ms_output_profile_kind = switch self {
+        case .headphones: MS_PROFILE_HEADPHONES
+        case .builtIn: MS_PROFILE_BUILT_IN
+        case .deskStereo: MS_PROFILE_DESK_STEREO
+        case .externalSub: MS_PROFILE_EXTERNAL_SUB
+        case .discreteSub: MS_PROFILE_DISCRETE_2_1
+        }
+        var profile = ms_output_profile()
+        try check(ms_output_profile_init(kind, &profile))
+        return profile
+    }
+}
+
+public enum RoutingPolicy: Sendable { case automatic, native, phase }
+
 /// Live output on a Core Audio device. Creating one binds to the device; only `start()` makes it run.
 public final class SpatialOutput: @unchecked Sendable {
     private let handle: OpaquePointer
     private let engine: SpatialEngine
+    private let lock = NSLock()
+
+    /// Pass a policy to opt into recovery. Service on a background control queue every 250 ms.
+    /// PHASE will throw unsupported until it passes full hardware and processing validation.
+    public init(engine: SpatialEngine, policy: RoutingPolicy, deviceUID: String? = nil, convertRate: Bool = true) throws {
+        var config = ms_output_config()
+        ms_output_config_init(&config)
+        config.policy = switch policy {
+        case .automatic: MS_OUTPUT_AUTOMATIC
+        case .native: MS_OUTPUT_FORCE_NATIVE
+        case .phase: MS_OUTPUT_FORCE_PHASE
+        }
+        config.allow_sample_rate_conversion = convertRate ? 1 : 0
+        var result: OpaquePointer?
+        if let deviceUID {
+            try deviceUID.withCString { uid in
+                config.device_uid = uid
+                try check(ms_output_create_configured(engine.handle, &config, &result))
+            }
+        } else {
+            try check(ms_output_create_configured(engine.handle, &config, &result))
+        }
+        self.engine = engine
+        handle = result!
+    }
+
+    public func service() throws {
+        try lock.withLock { try check(ms_output_service(handle)) }
+    }
+
+    public var route: ms_output_route_info {
+        lock.withLock {
+            var info = ms_output_route_info()
+            ms_output_get_route_info(handle, &info)
+            return info
+        }
+    }
 
     public static func defaultDeviceSampleRate() throws -> Float {
         var rate: Float = 0
@@ -285,12 +397,12 @@ public final class SpatialOutput: @unchecked Sendable {
 
     deinit { ms_output_destroy(handle) }
 
-    public func start() throws { try check(ms_output_start(handle)) }
-    public func stop() throws { try check(ms_output_stop(handle)) }
+    public func start() throws { try lock.withLock { try check(ms_output_start(handle)) } }
+    public func stop() throws { try lock.withLock { try check(ms_output_stop(handle)) } }
 
     public var stats: ms_output_stats {
         var s = ms_output_stats()
-        ms_output_get_stats(handle, &s)
+        lock.withLock { ms_output_get_stats(handle, &s) }
         return s
     }
 }

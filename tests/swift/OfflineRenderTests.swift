@@ -33,3 +33,20 @@ import MarathonSpatialHRTFData
         #expect(engine.stats.faults == 0)
     }
 }
+
+@Test func outputProfilesAndOptionalDSPStayOffline() throws {
+    let engine = try SpatialEngine()
+    let bus = try engine.makeBus()
+    for profile in OutputProfile.allCases {
+        try engine.apply(profile)
+        try engine.setQuietListening(volumeDB: -20)
+        try engine.setHeadPrediction(enabled: false)
+        if profile == .headphones {
+            try engine.setVirtualizer(on: bus)
+        } else {
+            #expect(throws: SpatialError.self) { try engine.setVirtualizer(on: bus) }
+        }
+        try engine.commit()
+        #expect(engine.renderInterleaved(frames: 513).allSatisfy { $0 == 0 })
+    }
+}

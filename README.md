@@ -132,7 +132,7 @@ Marathon Spatial is being built in the open, and not everything above runs yet.
 |---|---|
 | Modal analysis, synthesis, contact, fracture and material acoustics | In the tree, with CPU tests |
 | Reflection tracing on the CPU | In the tree, with CPU tests |
-| Reflection tracing with Metal ray tracing | In the tree. Not yet run |
+| Reflection tracing with Metal ray tracing | [Offline CPU comparison passed on M5](docs/UPGRADES.md) |
 | Late reverb, room acoustics and portals | In the tree, with CPU tests |
 | Convolution reverb from the traced energy field, hybrid with the feedback network | In the tree, with CPU tests; on by default in Studio |
 | Edge diffraction, one or two edges, validated by rays | In the tree, with CPU tests; on by default |
@@ -163,7 +163,7 @@ Marathon Spatial is being built in the open, and not everything above runs yet.
 | Apple spatial mixer stage for AirPods: the engine's 7.1.4 bed through `AUSpatialMixer` with Apple head tracking and, with the entitlement, the listener's personalised HRTF; its settings read back (`ms_apple_spatial_get_state`), its own reverb off | In the tree; in Studio as the AirPods output. Not checked with the personalised profile |
 | Objective evaluation (`marathon_spatial_eval.h`): band coherence and levels, IACC, ISO 3382 decay and clarity, colouration, crosstalk separation, a sagittal-plane localisation model and externalisation cues, re-implemented from the published methods | In the tree, with CPU tests (`tests/eval_tests.cpp`). The localisation model is not calibrated against its paper's data |
 | Head pose conditioning (`marathon_spatial_head.h`): a 1-euro filter on orientation and a re-centre only on request, never automatic | In the tree, with CPU tests (`tests/head_motion_tests.cpp`) |
-| Binaural late reverberation: each room network's tail at the HRTF set's diffuse-field coherence, through allpass-compensated crossovers | In the tree, with CPU tests. Six coherence bands: between 200 and 800 Hz the tail can miss a human head's coherence by up to about 0.4 |
+| Binaural late reverberation: each room network's tail at the HRTF set's diffuse-field coherence, through allpass-compensated crossovers | In the tree, with CPU tests. Six-band legacy mode, plus [optional third-octave matching and convolution decode](docs/LATE_FIELD.md) |
 | Route latency harness (`tools/route_latency.mm`): an output's presentation latency from a chirp, a microphone and GCC-PHAT. Plays sound; built only with `MARATHON_SPATIAL_BUILD_LATENCY_HARNESS=ON`, plays only with `--play` | In the tree; compiled, not yet run |
 | Audio to haptics: any sound to a two-hand vibration stream (low band passed through, one pitch-matched carrier for the rest, a burst per onset, presets per kind of sound) | In the tree, with CPU tests; through the C API (`marathon_spatial_haptics.h`) and in Studio's Haptics workspace. Never felt on a controller; every value is a starting point |
 

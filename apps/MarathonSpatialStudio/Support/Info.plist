@@ -18,7 +18,7 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMotionUsageDescription</key><string>Head tracking from your headphones keeps sound fixed in the room as you turn.</string>
     <key>NSMicrophoneUsageDescription</key><string>Speaker calibration records its test sweeps where you sit, to measure and correct your speakers. Nothing else is recorded and no recording is kept.</string>
-    <key>NSCameraUsageDescription</key><string>With 3D speakers set to follow you, the camera finds where you sit so the effect follows you. No image is kept.</string>
+    <key>NSCameraUsageDescription</key><string>Use the camera to measure your seat for 3D speakers or capture a single frame to estimate head width for headphone fitting. The frame stays in memory and is discarded when the sheet closes.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

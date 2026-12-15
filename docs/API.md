@@ -192,3 +192,33 @@ Use NULL to disable an optional stage. Incompatible setters return `MS_ERR_UNSUP
 destinations. The original standalone objects remain available.
 
 See [configured live output](OUTPUT.md) for route service, format changes and latency reporting.
+
+## Swift, routing and head motion
+
+`SpatialOutput(engine: engine)` retains its strict fixed-device behaviour.
+Use `SpatialOutput(engine: engine, policy: .automatic)` for the recoverable route.
+On a serial background queue, call `try output.service()` about every 250 ms, including after
+a recoverable failure. Read `output.route` after each call for transport, generation, cause,
+degraded Bluetooth format and latency. Keep the output and engine alive for the session.
+A supplied device UID pins recovery to that device. The optional `.phase` policy currently
+reports unsupported. The [PHASE diagnostic](PHASE.md) remains a separate program.
+
+```swift
+let engine = try SpatialEngine()
+try engine.apply(.headphones)
+let stereo = try engine.makeBus()
+try engine.setVirtualizer(on: stereo, angle: 30)
+try engine.setQuietListening(volumeDB: -18)
+try engine.commit()
+```
+
+Only plain, head-locked stereo sources should feed this bus. For speakers, use
+`.builtIn`, `.deskStereo`, `.externalSub` or `.discreteSub`. Cancellation requires
+`try engine.apply(.deskStereo, cancellation: true)` and suitable speaker geometry.
+
+For optional sensor motion, add NSMotionUsageDescription to the host app. Construct
+`HeadTracker(engine: engine, smoothing: true)` only for native headphones. Check
+`isAvailable` before starting. Use `isTracking` for recent pose delivery. Enable prediction
+through `setHeadPrediction(enabled:)`. Throwing away stale poses restores a static
+listener. Recenter on explicit input. Stop the tracker before switching to speakers or
+the manual Apple spatial mixer. The camera seat measurement provides a position only.

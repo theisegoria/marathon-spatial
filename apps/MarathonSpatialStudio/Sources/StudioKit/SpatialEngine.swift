@@ -184,6 +184,8 @@ public struct MeterFrame: Sendable, Equatable {
     public var overs: Int = 0
     /// The output's loudness and what the dynamics are doing. Nil when the engine has no meter.
     public var loudness: LoudnessReading?
+    /// Device state read on the control queue. Offline exports have no route.
+    public var routeSummary: String?
     public init() {}
 }
 

@@ -373,6 +373,11 @@ public struct RenderSettings: Codable, Hashable, Sendable {
     public var output: OutputMode = .binaural
     /// Nil retains saved geometry and leaves bass management off.
     public var speakerProfile: SpeakerProfile?
+    /// Optional DSP upgrades. An older project has none enabled.
+    public var fineRoomTail: Bool?
+    public var convolutionHRTF: Bool?
+    public var octaveReflections: Bool?
+    public var fullBandAir: Bool?
     public mutating func selectSpeakerProfile(_ choice: SpeakerProfile) {
         speakerProfile = choice
         let preset: SpeakerPlacement = choice == .builtIn ? .laptop : .desk

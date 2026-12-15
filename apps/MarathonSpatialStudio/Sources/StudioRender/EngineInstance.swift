@@ -79,6 +79,8 @@ public final class EngineInstance {
     private var physics: [OpaquePointer] = []
     private var hrtfID: String??
     private var hrtfWidth: Double?
+    private var tailHead: OpaquePointer?
+    private var octaveTaps = false
     /// The selected HRTF set's diffuse-field coherence at the room floor's octave centres, for a matched room's tail.
     private var hrtfCoherence: [Float]?
     /// The coherence the floor was last given; nil is the library's original fixed crossover.
@@ -150,6 +152,7 @@ public final class EngineInstance {
     }
 
     deinit {
+        ms_hrtf_release(tailHead)
         ms_engine_destroy(engine)
         ms_apple_spatial_destroy(appleStage)
         physics.forEach { ms_physics_destroy($0) }
@@ -183,6 +186,8 @@ public final class EngineInstance {
         try applyHeadphoneEQ(c.render)
         try applyDynamics(c.render)
         try applyVirtualizer(c.render)
+        try check(ms_engine_set_air_absorption_quality(engine, c.render.fullBandAir == true ? MS_AIR_ABSORPTION_FULL_BAND : MS_AIR_ABSORPTION_LEGACY), "Setting air absorption")
+        octaveTaps = c.render.octaveReflections == true
         earlyReflections = c.render.earlyReflections
         lateReverb = c.render.lateReverb
         try selectHRTF(c.render.hrtfSet, headWidth: c.render.headWidthMetres)
@@ -425,6 +430,10 @@ public final class EngineInstance {
         var mesh: EngineMesh
         var materials: [AcousticMaterial]
         var room: Room
+        var fine: Bool
+        var decode: Bool
+        var hrtf: String?
+        var width: Double?
     }
 
     /// A new scene is built whole and swapped in, so the render thread is never touched: it reads the old one until the bus changes over.
@@ -435,7 +444,10 @@ public final class EngineInstance {
             destroyAcoustics(old.acoustics, old.reverb)
             return true
         }
-        let key = AcousticKey(mesh: c.mesh, materials: c.materials, room: c.room)
+        let fine = c.render.output == .binaural && c.render.fineRoomTail == true
+        let decode = c.render.output == .binaural && c.render.convolutionHRTF == true
+        let key = AcousticKey(mesh: c.mesh, materials: c.materials, room: c.room, fine: fine, decode: decode,
+                              hrtf: fine || decode ? c.render.hrtfSet : nil, width: fine || decode ? hrtfWidth : nil)
         if key == acousticKey { return }
         guard !c.mesh.indices.isEmpty else { return }
 
@@ -486,6 +498,21 @@ public final class EngineInstance {
             }
         }
         guard let created else { throw LibraryError(status: MS_ERR_INVALID_ARGUMENT, context: "Building the room's acoustics") }
+        // Design the new room while it is private. The audio thread still owns the old one.
+        do {
+            if fine, let head = tailHead {
+                let centres = withUnsafeBytes(of: ms_late_coherence_third_octave_hz) { Array($0.bindMemory(to: Float.self)) }
+                var curve = [Float](repeating: 0, count: centres.count)
+                try check(ms_hrtf_diffuse_coherence(head, centres, UInt32(centres.count), &curve), "Measuring room-tail coherence")
+                ms_acoustics_set_late_coherence_third_octave(created, curve)
+            }
+            if decode, let head = tailHead {
+                try check(ms_acoustics_set_convolution_hrtf(created, head), "Preparing the binaural convolution tail")
+            }
+        } catch {
+            ms_acoustics_destroy(created)
+            throw error
+        }
         guard let network = studio_reverb_create(created, 4096) else {
             ms_acoustics_destroy(created)
             throw LibraryError(status: MS_ERR_INVALID_ARGUMENT, context: "Building the late reverb")
@@ -542,7 +569,7 @@ public final class EngineInstance {
         if let acoustics, let id = acousticIDs[pose.id] {
             ms_acoustics_source_view_get(acoustics, id, &view)
             // The pan path renders no reflections.
-            if reflects, earlyReflections, !stereo { count = ms_acoustics_source_taps(acoustics, id, &taps) }
+            if reflects, earlyReflections, !stereo, !octaveTaps { count = ms_acoustics_source_taps(acoustics, id, &taps) }
         }
         p.position = vec(pose.position)
         p.velocity = vec(pose.velocity)
@@ -554,7 +581,13 @@ public final class EngineInstance {
         p.send_bus.0 = lateReverb ? reverbBus : 0
         p.send_gain.0 = lateReverb ? Float(max(((d * d).sum() as Double).squareRoot(), 1)) : 0
         try check(ms_source_set_params(engine, handle, &p), "Setting a source's acoustics")
-        try check(ms_source_set_reflections(engine, handle, taps, count), "Publishing reflections")
+        if octaveTaps, reflects, earlyReflections, !stereo, let acoustics, let id = acousticIDs[pose.id] {
+            var bands = [ms_reflection_tap_octave](repeating: ms_reflection_tap_octave(), count: Int(MS_MAX_REFLECTION_TAPS))
+            count = ms_acoustics_source_taps_octave(acoustics, id, &bands)
+            try check(ms_source_set_reflections_octave(engine, handle, bands, count), "Publishing octave reflections")
+        } else {
+            try check(ms_source_set_reflections(engine, handle, taps, count), "Publishing reflections")
+        }
     }
 
     /// The simulator's own view of the room, for the inspector.
@@ -592,6 +625,9 @@ public final class EngineInstance {
         // The engine keeps its own reference, and so does the virtualizer, which plays its speakers through the same head.
         defer { ms_hrtf_release(h) }
         try check(ms_engine_set_hrtf(engine, h), "Selecting the HRTF set")
+        ms_hrtf_retain(h)
+        ms_hrtf_release(tailHead)
+        tailHead = h
         let hz = RoomMatch.coherenceHz.filter { $0 < Float(rate) / 2 }
         var coherence = [Float](repeating: 0, count: hz.count)
         hrtfCoherence = hz.count == Int(MS_ROOM_COHERENCE_BANDS) && ms_hrtf_diffuse_coherence(h, hz, UInt32(hz.count), &coherence) == MS_OK ? coherence : nil

@@ -12,8 +12,26 @@ struct OutputInspector: View {
 
     private var processing: Binding<OutputProcessing> { $project.render.processing }
 
+    private func option(_ key: WritableKeyPath<RenderSettings, Bool?>) -> Binding<Bool> {
+        Binding(get: { project.render[keyPath: key] == true }, set: { project.render[keyPath: key] = $0 ? true : nil })
+    }
+
     var body: some View {
         Section("Output") {
+            if let route = session.meters.routeSummary {
+                Text(route).font(.caption).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    .help("Reported device and converter delay. Additional wireless and speaker processing may increase latency.")
+            }
+            DisclosureGroup("Experimental acoustics") {
+                Toggle("Full-band air absorption", isOn: option(\.fullBandAir))
+                Toggle("Octave reflections on shared voices", isOn: option(\.octaveReflections))
+                if project.render.output == .binaural {
+                    Toggle("Third-octave room tail", isOn: option(\.fineRoomTail))
+                    Toggle("HRTF convolution tail", isOn: option(\.convolutionHRTF))
+                }
+                Text("These options increase render cost. The convolution decoder adds 64 samples of delay. Listening and M3 validation are pending.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             DynamicsChooser(selection: processing.dynamics)
             LoudnessMeterCard(reading: session.meters.loudness, target: project.render.processing.loudnessTargetLUFS,
                               dynamics: project.render.processing.dynamics)

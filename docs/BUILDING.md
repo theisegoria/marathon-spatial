@@ -21,8 +21,8 @@ To exercise the complete selection bank, run `git lfs pull`, then
 `MS_HRTF_BANK="$PWD/data/hrtf/bank" ctest --test-dir build -R hrtf_bank --output-on-failure`.
 An explicitly requested bank with missing files or unresolved LFS pointers fails the test.
 
-Tests render offline into memory and never open an audio device. Tests labelled `gpu` need a Metal device and run
-with `ctest --test-dir build --label-regex gpu`.
+Tests render offline into memory and never open an audio device. The separate GPU test needs a Metal device. When the GPU is available, run
+`build/marathon_spatial_acoustics_metal_tests build/acoustic_trace.metallib` under the shared GPU lock.
 
 The examples build into `build/examples`, and each writes a WAV file:
 

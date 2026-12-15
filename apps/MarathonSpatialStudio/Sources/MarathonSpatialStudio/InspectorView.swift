@@ -1,4 +1,7 @@
 import Charts
+#if MARATHON_SPATIAL_LINKED
+import CoreAudio
+#endif
 import StudioKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -203,6 +206,14 @@ private struct ListenerInspector: View {
                 .disabled(!session.headTracking)
             if !session.headTracker.isAvailable {
                 Text("No headphones with motion sensors are reported.").font(.caption).foregroundStyle(.secondary)
+            }
+            if session.outputIsHeadphones {
+                Text(session.headTracker.isLive ? "Tracking live" : "Static listening · no current motion")
+                    .font(.caption).foregroundStyle(.secondary)
+                if session.headTracking {
+                    Toggle("Smooth head motion", isOn: Binding(get: { session.headTracker.smoothing },
+                                                               set: { session.headTracker.smoothing = $0 }))
+                }
             }
             HeadTrackingLatencyRows(render: $render, session: session)
         }
@@ -517,7 +528,7 @@ private struct RenderInspector: View {
                 Toggle("Room floor", isOn: Binding(get: { project.render.roomFloorDB != nil }, set: { project.render.roomFloorDB = $0 ? -20 : nil }))
                     .help("A quiet living-room tail under everything, which brings dry sounds out of your head")
                 if project.render.output == .binaural, project.render.roomFloorDB != nil {
-                    YourRoomRow(render: $project.render, headTracked: session.headTracking)
+                    YourRoomRow(render: $project.render, headTracked: session.headTracker.isLive)
                 }
                 if let db = project.render.roomFloorDB, project.render.matchedRoom == nil {
                     LabeledContent("Room floor level") {
@@ -749,6 +760,10 @@ private struct HeadphoneEQRow: View {
     @Binding var eq: HeadphoneEQ?
     @State private var importing = false
     @State private var note: String?
+    @State private var profiles = HeadphoneProfileLibrary()
+    @State private var rawDeviceName: String?
+    @State private var confirmingDevice = false
+    private let profileStorageKey = "headphoneProfiles.local.v1"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -767,11 +782,63 @@ private struct HeadphoneEQRow: View {
                     }
                 }
             }
+            HStack {
+                Button("Refresh output name") { refreshDevice() }
+                Text(rawDeviceName ?? "Output name unavailable").font(.caption).lineLimit(2)
+            }
+            if let name = rawDeviceName {
+                ForEach(profiles.suggestions(forRawDeviceName: name)) { profile in
+                    Button("Apply confirmed profile: \(profile.correction.name)") {
+                        guard currentRawHeadphoneDeviceName() == name else {
+                            refreshDevice(); note = "Output changed. Review the current device before applying."; return
+                        }
+                        applyProfile(profile)
+                    }
+                }
+            }
+            if !profiles.profiles.isEmpty {
+                Menu("Choose a saved profile manually…") {
+                    ForEach(profiles.profiles) { profile in
+                        Button(profile.correction.name) { applyProfile(profile) }
+                    }
+                }
+                Menu("Forget a saved profile…") {
+                    ForEach(profiles.profiles) { profile in
+                        Button(profile.correction.name) { profiles.forget(profileID: profile.id); saveProfiles() }
+                    }
+                }
+            }
+            if eq != nil {
+                HStack {
+                    Button("Save current profile locally") {
+                        if let eq { profiles.remember(eq); saveProfiles(); note = "Saved locally; no device match is assumed." }
+                    }
+                    Button("Confirm for this device…") { refreshDevice(); confirmingDevice = true }
+                        .disabled(rawDeviceName == nil)
+                }
+            }
             Text(note ?? (eq == nil
                 ? "Correct your headphones' own tone so the 3D cues land where they should. Use a ParametricEQ.txt for your model (Equalizer APO or AutoEq)."
                 : "\(eq.map { HapticRenderBridge.filterCount($0.text) } ?? 0) filters applied to headphone output."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .onAppear {
+            if let data = UserDefaults.standard.data(forKey: profileStorageKey),
+               let saved = try? JSONDecoder().decode(HeadphoneProfileLibrary.self, from: data) { profiles = saved }
+            refreshDevice()
+        }
+        .confirmationDialog("Confirm that this is your headphone model and this EQ is intended for it: \(rawDeviceName ?? "unavailable")", isPresented: $confirmingDevice, titleVisibility: .visible) {
+            Button("Confirm exact device association") {
+                guard let name = rawDeviceName, currentRawHeadphoneDeviceName() == name, let eq else {
+                    refreshDevice(); note = "Output changed or is unavailable. Confirm again."; return
+                }
+                let id = profiles.remember(eq)
+                profiles.confirm(profileID: id, rawDeviceName: name)
+                saveProfiles()
+                note = "Exact name confirmed locally. Future suggestions still require Apply."
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             guard case .success(let url) = result else { return }
@@ -782,9 +849,41 @@ private struct HeadphoneEQRow: View {
                 return
             }
             note = nil
-            eq = HeadphoneEQ(name: url.deletingPathExtension().lastPathComponent, text: text)
+            let imported = HeadphoneEQ(name: url.deletingPathExtension().lastPathComponent, text: text)
+            eq = imported
+            profiles.remember(imported)
+            saveProfiles()
         }
     }
+    private func refreshDevice() { rawDeviceName = currentRawHeadphoneDeviceName() }
+    private func saveProfiles() {
+        do { UserDefaults.standard.set(try JSONEncoder().encode(profiles), forKey: profileStorageKey) }
+        catch { note = "Could not save profiles: \(error.localizedDescription)" }
+    }
+    private func applyProfile(_ profile: HeadphoneProfile) {
+        guard HapticRenderBridge.filterCount(profile.correction.text) > 0 else { note = "Saved profile has no valid parametric filters."; return }
+        var correction = profile.correction; correction.enabled = true
+        eq = correction
+        note = "Applied \(correction.name). Verify the exact model, connection and device EQ settings."
+    }
+}
+
+/// Device access belongs to the linked UI layer. Pure StudioKit tests supply names as data.
+private func currentRawHeadphoneDeviceName() -> String? {
+    #if MARATHON_SPATIAL_LINKED
+    var device = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != 0 else { return nil }
+    address.mSelector = kAudioObjectPropertyName
+    var name: Unmanaged<CFString>?
+    size = UInt32(MemoryLayout.size(ofValue: name))
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr, let name else { return nil }
+    let value = name.takeRetainedValue() as String
+    return value.isEmpty ? nil : value
+    #else
+    return nil
+    #endif
 }
 
 /// Engine choices most projects never touch, folded away: the ambisonic decoder and order. Either rebuilds the engine.

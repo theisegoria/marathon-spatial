@@ -71,3 +71,20 @@ live output around it. `CStudioBridge` exposes the library's C API to Swift, and
 from flat arrays, and the render-thread side of its late reverb.
 
 Clips live in a content-addressed cache in Application Support, and a project package keeps its own copies. The cache is not trimmed.
+
+## Checking a listening setup
+
+Native sessions follow the system default while playing. The Output inspector displays the
+transport, sample rate, channel count and reported device/conversion delay. A mono or low-rate
+Bluetooth route shows a possible call-mode warning. A physical switch can briefly interrupt
+playback. The manual Apple mixer uses its existing fixed-device path.
+
+In Output choose the speaker setup for the actual connection. A sub connected to the speakers
+uses the two-channel option. Select discrete 2.1 only for a separately addressable subwoofer.
+The four experimental acoustic options remain off in older documents. Room matching uses
+fresh sensor data for its tracked setting. Smoothing is optional, and stale motion falls back to neutral.
+
+[Listening Checks](../../docs/LISTENING_CHECKS.md) compares matched WAV pairs and saves local verdicts.
+[Headphone profiles](HEADPHONE_PROFILES.md) remember a confirmed match for a locally imported EQ.
+In Find My HRTF you can estimate width using a single camera frame and a measured reference
+held at the same distance. The frame is discarded. A tape measurement remains an option.

@@ -24,6 +24,7 @@ struct HRTFFitSheet: View {
     @State private var player = AuditionPlayer()
     @State private var failure: String?
     @State private var played = false
+    @State private var measuringWidth = false
     #if MARATHON_SPATIAL_LINKED
     @State private var catalogue: HRTFCatalogueIndex?
     #endif
@@ -55,6 +56,12 @@ struct HRTFFitSheet: View {
         .animation(.smooth, value: phase)
         .task { await prepare() }
         .onDisappear { player.stop() }
+        .sheet(isPresented: $measuringWidth) {
+            CameraWidthSheet { width in
+                project.render.headWidthMetres = width
+                refreshField()
+            }
+        }
     }
 
     private var subtitle: String {
@@ -75,6 +82,7 @@ struct HRTFFitSheet: View {
                         Text(project.render.headWidthMetres.map { String(format: "%.1f cm", $0 * 100) } ?? "Average (set in Listening Setup)")
                             .foregroundStyle(.secondary)
                     }
+                    Button("Measure width from one calibrated camera frame…") { measuringWidth = true }
                     LabeledContent("Head depth") { size($depthCm, "forehead to the back of the head") }
                     LabeledContent("Ear height") { size($pinnaCm, "top of the ear to the lobe") }
                     Text("Optional, from a tape measure. Sizes pick the heads to start from; your ears decide.")

@@ -28,7 +28,7 @@ let package = Package(
             dependencies: ["CMarathonSpatialMysofa"],
             path: ".",
             exclude: notEngine,
-            sources: ["src/core/Api.cpp", "src/core/Ambisonics.cpp", "src/core/Dsp.cpp", "src/core/Engine.cpp", "src/core/Speakers.cpp", "src/core/DeviceChannels.cpp", "src/core/Crosstalk.cpp", "src/core/VirtualBass.cpp", "src/core/LoudnessCompensation.cpp", "src/core/StereoVirtualizer.cpp", "src/core/Latency.cpp", "src/core/RoomFloor.cpp", "src/core/Dynamics.cpp", "src/core/AppleSpatial.cpp", "src/core/OutputEq.cpp", "src/core/HeadLatency.cpp", "src/core/SpeakerCal.cpp",
+            sources: ["src/core/Api.cpp", "src/core/Ambisonics.cpp", "src/core/Dsp.cpp", "src/core/Engine.cpp", "src/core/Speakers.cpp", "src/core/DeviceChannels.cpp", "src/core/Crosstalk.cpp", "src/core/VirtualBass.cpp", "src/core/LoudnessCompensation.cpp", "src/core/StereoVirtualizer.cpp", "src/core/Latency.cpp", "src/core/RoomFloor.cpp", "src/core/Dynamics.cpp", "src/core/AppleSpatial.cpp", "src/core/OutputEq.cpp", "src/core/HeadLatency.cpp", "src/core/HeadMotion.cpp", "src/core/SpeakerCal.cpp",
                       "src/hrtf/HrtfBuild.cpp", "src/hrtf/HrtfFile.cpp", "src/hrtf/SphereHead.cpp", "src/hrtf/HrtfCatalogue.cpp", "src/haptics/AudioHaptics.cpp"],
             publicHeadersPath: "include/CMarathonSpatial",
             cxxSettings: [.headerSearchPath("src"), .headerSearchPath("include"), .unsafeFlags(["-O3", "-fno-math-errno"], .when(configuration: .release))],

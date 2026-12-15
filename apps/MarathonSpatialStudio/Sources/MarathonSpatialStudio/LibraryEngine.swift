@@ -13,6 +13,9 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var live: EngineInstance?
     private var output: OpaquePointer?
+    private var routeTimer: DispatchSourceTimer?
+    private var routeSummary: String?
+    private let routeQueue = DispatchQueue(label: "org.marathonspatial.studio.route")
     private var configuration: EngineConfiguration?
     private var lastTick = ContinuousClock.now
 
@@ -25,6 +28,7 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     }
 
     deinit {
+        routeTimer?.cancel()
         if let output {
             ms_output_stop(output)
             ms_output_destroy(output)
@@ -82,7 +86,40 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
         }
     }
 
+    // Device discovery and rebuilding never run in a render callback or on the UI clock.
+    private func serviceRoute() {
+        lock.withLock {
+            guard let output, routeTimer != nil else { return }
+            let status = ms_output_service(output)
+            var route = ms_output_route_info()
+            ms_output_get_route_info(output, &route)
+            guard status == MS_OK, route.available != 0 else {
+                routeSummary = "Output unavailable. Retrying the system route."
+                return
+            }
+            let transport: String = switch route.device.transport {
+            case MS_TRANSPORT_BUILT_IN: "Built-in"
+            case MS_TRANSPORT_USB: "USB"
+            case MS_TRANSPORT_BLUETOOTH: "Bluetooth"
+            case MS_TRANSPORT_AIRPLAY: "AirPlay"
+            case MS_TRANSPORT_HDMI: "HDMI"
+            default: "Other transport"
+            }
+            let format = String(format: "%.0f Hz · %u ch · %.1f ms", route.device.sample_rate,
+                                route.device.channels, route.total_latency_seconds * 1000)
+            var detail = route.converting != 0 ? " · resampling" : ""
+            if route.device.degraded_bluetooth != 0 { detail += " · possible headset call mode" }
+            if configuration?.render.speakerProfile == .discreteSub && route.device.classification != MS_DEVICE_TRUE_2_1 {
+                detail += " · no independent sub detected"
+            }
+            routeSummary = "Native · " + transport + " · " + format + detail
+        }
+    }
+
     private func closeOutput() {
+        routeTimer?.cancel()
+        routeTimer = nil
+        routeSummary = nil
         if let output {
             ms_output_stop(output)
             ms_output_destroy(output)
@@ -93,12 +130,36 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     func play(from seconds: Double) async throws {
         try lock.withLock {
             guard let instance = live else { throw UnavailableEngine.Missing(reason: "The scene is still loading.") }
+            closeOutput()
             var o: OpaquePointer?
-            try check(ms_output_create(instance.engine, nil, &o), "Opening the output device")
-            output = o
-            if let stage = instance.appleStage { try check(ms_output_set_apple_spatial(o, stage), "Connecting Apple's spatial mixer") }
-            try instance.start(from: seconds, base: instance.framesRendered())
-            try check(ms_output_start(o), "Starting output")
+            do {
+                if let stage = instance.appleStage {
+                    try check(ms_output_create(instance.engine, nil, &o), "Opening the Apple mixer output")
+                    output = o
+                    try check(ms_output_set_apple_spatial(o, stage), "Connecting Apple's spatial mixer")
+                    routeSummary = "Apple spatial mixer · manual route"
+                } else {
+                    var config = ms_output_config()
+                    ms_output_config_init(&config)
+                    try check(ms_output_create_configured(instance.engine, &config, &o), "Opening the system route")
+                    output = o
+                }
+                try instance.start(from: seconds, base: instance.framesRendered())
+                let status = ms_output_start(o)
+                if instance.appleStage == nil {
+                    let timer = DispatchSource.makeTimerSource(queue: routeQueue)
+                    timer.schedule(deadline: .now(), repeating: .milliseconds(250))
+                    timer.setEventHandler { [weak self] in self?.serviceRoute() }
+                    routeTimer = timer
+                    timer.resume()
+                    if status == MS_ERR_DEVICE || status == MS_ERR_NOT_FOUND { return }
+                }
+                try check(status, "Starting output")
+            } catch {
+                closeOutput()
+                try? instance.halt()
+                throw error
+            }
         }
     }
 
@@ -182,7 +243,9 @@ final class LibraryEngine: SpatialEngine, @unchecked Sendable {
     func meters() -> MeterFrame {
         guard lock.try() else { return MeterFrame() }
         defer { lock.unlock() }
-        return live?.meters() ?? MeterFrame()
+        var frame = live?.meters() ?? MeterFrame()
+        frame.routeSummary = routeSummary
+        return frame
     }
 
     func modes(of body: UUID) async -> [BodyMode] {

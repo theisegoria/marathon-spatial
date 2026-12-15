@@ -1,3 +1,4 @@
+import CStudioBridge
 import Foundation
 import StudioKit
 import StudioRender
@@ -635,4 +636,62 @@ private func nearlyEqual(_ a: [Float], _ b: [Float], tolerance: Float = 1e-5) ->
         for n in stride(from: 0, to: s.count, by: 2) { l += Double(s[n] * s[n]); r += Double(s[n + 1] * s[n + 1]) }
         #expect(r > l)
     }
+}
+
+@Test func experimentalRoomSettingsRenderAndSurviveProjectRoundTrip() async throws {
+    var p = room()
+    let reference = try await render(p, seconds: 0.45)
+    p.render.octaveReflections = true
+    p.render.fullBandAir = true
+    p.render.fineRoomTail = true
+    p.render.convolutionHRTF = true
+    let decoded = try JSONDecoder().decode(SpatialProject.self, from: JSONEncoder().encode(p))
+    #expect(decoded.render == p.render)
+    let upgraded = try await render(decoded, seconds: 0.45)
+    #expect(upgraded.count == reference.count)
+    #expect(upgraded.allSatisfy { $0.isFinite })
+    #expect(zip(upgraded, reference).contains { abs($0 - $1) > 1e-5 })
+}
+
+@Test func studioAndDirectCOutputAreBitIdentical() async throws {
+    var p = room()
+    p.sources = []
+    p.render.masterGainDB = -18
+    p.render.processing.quietListening = true
+    p.render.processing.dynamics = .night
+    let instance = try EngineInstance(rate: rate, limiter: false)
+    try instance.apply(try await ProjectCompiler.configuration(project: p, store: store(), sampleRate: rate))
+    var d = ms_engine_desc()
+    ms_engine_desc_default(&d)
+    d.block_frames = 256
+    d.limiter = 0
+    var c: OpaquePointer?
+    try #require(ms_engine_create(&d, &c) == MS_OK)
+    defer { ms_engine_destroy(c) }
+    try #require(ms_engine_set_output_target(c, MS_PROFILE_HEADPHONES) == MS_OK)
+    var quiet = ms_loudness_comp_params()
+    ms_loudness_comp_params_default(&quiet)
+    quiet.listening_phon = ms_loudness_comp_phon_for_volume(83, -18)
+    try #require(ms_engine_set_loudness_comp(c, &quiet) == MS_OK)
+    var night = ms_dynamics_params()
+    try #require(ms_dynamics_params_preset(MS_DYNAMICS_NIGHT, &night) == MS_OK)
+    try #require(ms_engine_set_dynamics(c, &night) == MS_OK)
+    // Inject exactly the same non-silent signal at the output-chain boundary on both engines.
+    let stimulus: ms_bus_processor = { _, l, r, n, frame in
+        for i in 0..<Int(n) {
+            let x: Float = (frame + UInt64(i)) % 1901 < 13 ? 0.3 : 0
+            l?[i] = x
+            r?[i] = x * 0.5
+        }
+    }
+    for engine in [instance.engine, try #require(c)] {
+        try #require(ms_bus_set_processor(engine, 1, stimulus, nil) == MS_OK)
+        try #require(ms_engine_commit(engine) == MS_OK)
+    }
+    var studio = [Float](repeating: 0, count: 32768)
+    var direct = studio
+    instance.renderStereo(&studio, frames: studio.count / 2)
+    ms_engine_render_interleaved(c, &direct, 16384)
+    #expect(studio.contains { $0 != 0 })
+    #expect(studio.elementsEqual(direct, by: { $0.bitPattern == $1.bitPattern }))
 }

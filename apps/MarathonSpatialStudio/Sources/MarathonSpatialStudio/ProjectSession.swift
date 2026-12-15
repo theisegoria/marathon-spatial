@@ -227,7 +227,7 @@ final class ProjectSession {
         return p.room != c.room || p.materials != c.materials || p.physicalMaterials != c.physicalMaterials || p.bodies != c.bodies
             || p.render != c.render || p.clips != c.clips || p.beds != c.beds
             || p.audibleSources.map(\.setupKey) != c.audibleSources.map(\.setupKey)
-            || (p.render.matchedRoom != nil && headTracking != configuredHeadTracked)
+            || (p.render.matchedRoom != nil && headTracker.isLive != configuredHeadTracked)
     }
 
     private func scheduleConfigure(_ project: SpatialProject) {
@@ -241,7 +241,7 @@ final class ProjectSession {
             do {
                 var configuration = try await ProjectCompiler.configuration(project: self.heard(project), store: .shared,
                                                                             sampleRate: engine.preferredSampleRate)
-                configuration.headTracked = self.headTracking
+                configuration.headTracked = self.headTracker.isLive
                 guard !Task.isCancelled else { return }
                 try await engine.configure(configuration)
                 self.configuredProject = project
@@ -315,7 +315,7 @@ final class ProjectSession {
         configureTask?.cancel()
         do {
             var c = try await ProjectCompiler.configuration(project: heard(project, side: side), store: .shared, sampleRate: engine.preferredSampleRate)
-            c.headTracked = headTracking
+            c.headTracked = headTracker.isLive
             try await engine.configure(c)
             configuredProject = project
             configuredHeadTracked = c.headTracked
@@ -447,7 +447,13 @@ final class ProjectSession {
                 if Int(hz / 6) > 0, tick % Int(hz / 6) == 0, project.hasMotion { refreshReflections(project) }
             }
             meters = engine.meters()
-            if headTracking, tick % 6 == 0 { headLatency = engine.headLatency() }
+            if headTracking, tick % 6 == 0 {
+                headTracker.expireStalePose(engine: engine)
+                headLatency = headTracker.isLive ? engine.headLatency() : nil
+                if headTracker.isLive != configuredHeadTracked, project?.render.matchedRoom != nil, !isConfiguring {
+                    reconfigureNow()
+                }
+            }
             try? await Task.sleep(for: .seconds(1 / hz))
         }
     }
