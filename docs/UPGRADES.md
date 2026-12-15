@@ -1,0 +1,30 @@
+# Upgrade and validation tracker
+
+The reference release is v0.3.0 (`5f1bdd5`). Each row distinguishes software coverage from a listening or device verdict.
+Changes land on main as they pass their focused checks. Find the exact revision for each update with
+`git log --oneline -- docs/UPGRADES.md`. A change to an effect default requires a separate commit with its listening evidence.
+
+| Item | Implementation and outstanding evidence |
+|---|---|
+| 1.1 Apple headphones | Isolated PHASE evaluation pending. Production requires processing parity and Apple headphone verification. |
+| 1.2 Listening checks | Eleven level-matched comparisons and device-specific verdicts pending. |
+| 1.3 Output | Fixed-device baseline. Recovery and conversion pending. |
+| 1.4 Profiles | Headphones, built-in speakers, desk stereo, external sub and discrete 2.1 pending. |
+| 1.5 Output processing | Studio uses additional bus processors. Unified chain pending. |
+| 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Live examples and Swift coverage pending. |
+| 1.7 Motion | Prediction and filtering have synthetic tests. Sensor verification pending. |
+| 1.8 Hardware | Desk listening, route latency, seat, calibration and CPU versus Metal comparisons pending. |
+| 1.9 M3 | Base M3 measurements and budgets pending. M5 timings apply only to the M5. |
+| 2.1–2.2 Late field | Measure frequency-dependent coherence and the convolution tail separately. |
+| 2.3 Workers | Requires base M3 baseline before parallel scheduling. |
+| 2.4–2.7 Propagation | Shared reflections, near field, air loss and speaker cancellation under evaluation. |
+| 2.8 HRTF tools | Verify independent builds against pinned inputs before replacing assets. |
+| 3.1–3.3 Personalization and comparison | Real listeners, licensed EQ profiles and an open acoustic comparison pending. |
+| 3.4 Camera orientation | Deferred for freedom-to-operate review. Speaker steering remains position-only. |
+| 3.5 Built-in speakers | Requires measurements for each supported Mac model. |
+
+## Baseline on Apple M5
+
+At v0.3.0, the one-second busy scene produced `a1e06e5851fdb5f6` across four runs and chunkings.
+The 18-head simulation completed with four seeds. The model's mean quadrant error was 38.4% with
+the default set and 28.9% with the bank shortlist. These are simulated localization estimates.

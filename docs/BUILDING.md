@@ -17,6 +17,10 @@ cmake --build build
 ctest --test-dir build --label-regex cpu --output-on-failure
 ```
 
+To exercise the complete selection bank, run `git lfs pull`, then
+`MS_HRTF_BANK="$PWD/data/hrtf/bank" ctest --test-dir build -R hrtf_bank --output-on-failure`.
+An explicitly requested bank with missing files or unresolved LFS pointers fails the test.
+
 Tests render offline into memory and never open an audio device. Tests labelled `gpu` need a Metal device and run
 with `ctest --test-dir build --label-regex gpu`.
 

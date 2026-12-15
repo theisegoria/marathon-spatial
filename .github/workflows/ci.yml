@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          lfs: true
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -26,7 +27,9 @@ jobs:
 
       # Hosted runners have no reliable Metal ray tracing, so GPU tests run on a developer's Mac.
       # Tests render offline and never open an audio device.
-      - name: Test
+      - name: Test the renderer and all 18 measured heads
+        env:
+          MS_HRTF_BANK: ${{ github.workspace }}/data/hrtf/bank
         run: ctest --test-dir build --label-regex cpu --output-on-failure
 
       - name: Demo content matches its provenance
@@ -39,7 +42,8 @@ jobs:
         run: swift test
 
   licensing:
-    runs-on: xcode-27
+    # REUSE checks the tree without an Apple SDK or audio device.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

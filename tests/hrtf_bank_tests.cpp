@@ -182,11 +182,8 @@ void bankHarness(const std::string& bankDir, const std::string& dataDir) {
     const std::vector<std::string> bundled = {"mit_kemar", "sadie2_d1_ku100", "sadie2_d2_kemar", "sadie2_h3"};
     for (const auto& b : bundled)
         if (!sets.count(b)) load(b, dataDir);
-    if (humans < 6) {
-        std::printf("    (bank at %s holds %d heads: harness skipped)\n", bankDir.c_str(), humans);
-        return;
-    }
-    check(humans == static_cast<int>(manifest.size()), "every head of the manifest is cooked in the bank");
+    check(humans == 18 && humans == static_cast<int>(manifest.size()), "every head of the manifest is cooked in the requested bank");
+    if (humans != 18) return;
     ms_hrtf_catalogue* catalogue = nullptr;
     ms_hrtf_catalogue_create(&catalogue);
     std::map<std::string, ms_hrtf_features> features;

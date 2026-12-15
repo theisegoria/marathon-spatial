@@ -37,8 +37,7 @@ Cooked on 2026-11-02 with `tools/hrtf_cook.cpp` at the state of this directory.
 The bank is the 18 human subjects of the same record, H3 to H20, for the "Find My HRTF" test to choose from (the two dummy heads,
 D1 and D2, are the bundled packs above; the list H3 to H20 was taken from the record on 2026-11-28 and not re-read since). `bank.tsv` lists each head's archive, the member cooked
 (48 kHz, 24-bit, 256 taps), the archive's SHA-256 and Zenodo's MD5. `tools/vendor_hrtf.py --bank OUT` verifies each archive and cooks
-`OUT/<id>.mshrtf`, `OUT/bank.mshcat` (the catalogue the test shortlists from) and `OUT/LICENSE-SADIE-II.txt`. The cooked bank is not
-committed (about 85 MB); where it is shipped it goes in `data/hrtf/bank/`, which the game finds beside the bundled packs.
+`OUT/<id>.mshrtf`, `OUT/bank.mshcat` (the catalogue the test shortlists from) and `OUT/LICENSE-SADIE-II.txt`. Since v0.3.0 the 18 packs and catalogue ship in `data/hrtf/bank/` through Git LFS. Run `git lfs pull` before testing the bank.
 
 - **Archives checked on 2026-11-30:** all 18 archives downloaded on 2026-11-28 from
   `https://zenodo.org/records/12092466/files/<archive>?download=1` match `bank.tsv` (SHA-256 and Zenodo's MD5).
