@@ -124,7 +124,7 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     set_tests_properties(marathon_spatial_profiles PROPERTIES LABELS "cpu;audio" TIMEOUT 120)
 
     add_executable(marathon_spatial_output_route_tests tests/output_route_tests.cpp)
-    target_include_directories(marathon_spatial_output_route_tests PRIVATE src)
+    target_include_directories(marathon_spatial_output_route_tests PRIVATE src include)
     target_compile_features(marathon_spatial_output_route_tests PRIVATE cxx_std_20)
     target_compile_options(marathon_spatial_output_route_tests PRIVATE -UNDEBUG)
     add_test(NAME marathon_spatial_output_route COMMAND marathon_spatial_output_route_tests)

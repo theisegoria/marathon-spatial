@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cmath>
 #include "OutputResampler.hpp"
+#include "OutputRouteState.hpp"
 
 #include "DeviceChannels.hpp"
 #include "WorkgroupJoin.hpp"
@@ -274,11 +275,11 @@ ms_status ms_output_device_layout(const char* uid, ms_speaker_layout* layout) {
     return MS_ERR_NOT_FOUND;
 }
 
-static ms_status createDevice(ms_engine* engine, const char* uid, ms_output** output, bool conversion) {
+static ms_status createDevice(ms_engine* engine, AudioObjectID device, ms_output** output, bool conversion) {
     if (!engine || !output) return MS_ERR_INVALID_ARGUMENT;
     auto o = std::make_unique<ms_output>();
     o->engine = engine;
-    if (const ms_status status = resolveDevice(uid, o->device); status != MS_OK) return status;
+    o->device = device;
 
     Float64 rate = 0.0;
     if (getProperty(o->device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rate) != noErr) return MS_ERR_DEVICE;
@@ -361,7 +362,10 @@ static ms_status createDevice(ms_engine* engine, const char* uid, ms_output** ou
 }
 
 ms_status ms_output_create(ms_engine* engine, const char* uid, ms_output** output) {
-    return createDevice(engine, uid, output, false);
+    if (!engine || !output) return MS_ERR_INVALID_ARGUMENT;
+    AudioObjectID device{};
+    if (const ms_status status = resolveDevice(uid, device); status != MS_OK) return status;
+    return createDevice(engine, device, output, false);
 }
 ms_status ms_output_set_apple_spatial(ms_output* o, ms_apple_spatial* stage) {
     if (!o) return MS_ERR_INVALID_ARGUMENT;
@@ -385,8 +389,7 @@ ms_status ms_output_start(ms_output* o) {
     if (!o) return MS_ERR_INVALID_ARGUMENT;
     if (o->configured) {
         o->desiredRunning = true;
-        const auto status = ms_output_service(o);
-        return status == MS_OK && o->child ? ms_output_start(o->child) : status;
+        return ms_output_service(o);
     }
     if (o->running) return MS_OK;
     o->wantLeave.store(false, std::memory_order_release);
@@ -449,12 +452,7 @@ void ms_output_get_stats(const ms_output* o, ms_output_stats* s) {
 void ms_output_config_init(ms_output_config* config) {
     if (config) *config = {nullptr, MS_OUTPUT_AUTOMATIC, 1};
 }
-ms_status ms_output_classify_device(const char* uid, ms_output_device_info* info) {
-    if (!info) return MS_ERR_INVALID_ARGUMENT;
-    *info = {};
-    AudioObjectID device{};
-    auto status = resolveDevice(uid, device);
-    if (status != MS_OK) return status;
+static ms_status classifyDevice(AudioObjectID device, ms_output_device_info* info) {
     Float64 rate{}; UInt32 transport{}, source{};
     if (getProperty(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rate) != noErr) return MS_ERR_DEVICE;
     info->sample_rate = float(rate); info->channels = outputChannels(device);
@@ -483,6 +481,14 @@ ms_status ms_output_classify_device(const char* uid, ms_output_device_info* info
     std::snprintf(info->reason, sizeof info->reason, "%s", reason);
     return info->channels ? MS_OK : MS_ERR_DEVICE;
 }
+ms_status ms_output_classify_device(const char* uid, ms_output_device_info* info) {
+    if (!info) return MS_ERR_INVALID_ARGUMENT;
+    *info = {};
+    AudioObjectID device{};
+    auto status = resolveDevice(uid, device);
+    if (status != MS_OK) return status;
+    return classifyDevice(device, info);
+}
 ms_status ms_output_create_configured(ms_engine* engine, const ms_output_config* config, ms_output** output) {
     if (!engine || !output) return MS_ERR_INVALID_ARGUMENT;
     *output = nullptr;
@@ -508,41 +514,46 @@ ms_status ms_output_service(ms_output* o) {
     AudioObjectID device{};
     ms_output_device_info info{};
     auto status = resolveDevice(uid, device);
-    if (status == MS_OK) status = ms_output_classify_device(uid, &info);
+    if (status == MS_OK) status = classifyDevice(device, &info);
     UInt32 alive = 0;
     if (status == MS_OK && (getProperty(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, alive) != noErr || !alive)) status = MS_ERR_DEVICE;
-    const auto previous = o->route.device;
+
     if (status != MS_OK) {
-        if (o->child) { ms_output_destroy(o->child); o->child = nullptr; o->route.events |= MS_OUTPUT_EVENT_DEVICE_LOST; }
-        o->route.available = 0;
+        if (o->child) { ms_output_destroy(o->child); o->child = nullptr; }
+        mspatial::core::routeLost(o->route);
         std::snprintf(o->route.reason, sizeof o->route.reason, "Output unavailable; retrying %s on service calls.", o->followsDefault ? "system default" : "the pinned UID");
         return status;
     }
-    const bool changed = !o->child || o->child->device != device || o->child->sampleRate != info.sample_rate ||
+    const bool changed = !o->child || o->child->device != device || float(o->child->sampleRate) != info.sample_rate ||
                          o->child->deviceChannels != info.channels || o->child->rateChanged.load() || !o->child->alive.load();
     if (changed) {
-        const bool hadChild = o->child != nullptr;
-        if (hadChild && previous.sample_rate != info.sample_rate) o->route.events |= MS_OUTPUT_EVENT_RATE_CHANGED;
-        if (!hadChild && o->route.generation) o->route.events |= MS_OUTPUT_EVENT_RECOVERED;
         if (o->child && o->child->running && o->child->alive.load() && !o->child->rateChanged.load()) {
             o->child->fadeOut.store(true, std::memory_order_release);
             // Bounded control-thread wait; do not require a callback from disconnected hardware.
             for (unsigned wait = 0; wait < 50 && !o->child->fadedOut.load(std::memory_order_acquire); ++wait) usleep(1000);
         }
-        ms_output_destroy(o->child); o->child = nullptr; o->route.available = 0;
-        status = createDevice(o->engine, uid, &o->child, o->allowConversion);
+        ms_output_destroy(o->child); o->child = nullptr;
+        // Classify, bind and query latency on one HAL device even if the default changes mid-call.
+        status = createDevice(o->engine, device, &o->child, o->allowConversion);
+        if (status == MS_OK && (float(o->child->sampleRate) != info.sample_rate || o->child->deviceChannels != info.channels)) {
+            ms_output_destroy(o->child); o->child = nullptr;
+            status = MS_ERR_DEVICE;
+        }
         if (status != MS_OK) {
-            std::snprintf(o->route.reason, sizeof o->route.reason, "Native route rebuild failed (%d); service will retry.", int(status));
+            mspatial::core::routeLost(o->route);
+            std::snprintf(o->route.reason, sizeof o->route.reason, "Native route rebuild failed (%d). Service will retry.", int(status));
             return status;
         }
         o->child->fadeFrames = unsigned(info.sample_rate * .01);
-        if (o->desiredRunning && (status = ms_output_start(o->child)) != MS_OK) {
-            ms_output_destroy(o->child); o->child = nullptr; return status;
-        }
-        ++o->route.generation; o->route.events |= MS_OUTPUT_EVENT_ROUTE_CHANGED;
     }
-    if (info.degraded_bluetooth && !previous.degraded_bluetooth) o->route.events |= MS_OUTPUT_EVENT_BLUETOOTH_DEGRADED;
-    if (!info.degraded_bluetooth && previous.degraded_bluetooth) o->route.events |= MS_OUTPUT_EVENT_BLUETOOTH_RESTORED;
+    // A prepared but stopped child also comes through here on the initial start and on resume.
+    if (o->desiredRunning && !o->child->running && (status = ms_output_start(o->child)) != MS_OK) {
+        ms_output_destroy(o->child); o->child = nullptr;
+        mspatial::core::routeLost(o->route);
+        std::snprintf(o->route.reason, sizeof o->route.reason, "Native playback start failed (%d). Service will retry.", int(status));
+        return status;
+    }
+    mspatial::core::routeReady(o->route, info, changed);
     // Latency may change independently of rate (wireless buffering, stream changes).
     UInt32 deviceLatency = 0, safety = 0;
     getProperty(device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, deviceLatency);
@@ -555,7 +566,6 @@ ms_status ms_output_service(ms_output* o) {
             for (auto stream : streams) { UInt32 latency = 0; getProperty(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, latency); streamLatency = std::max(streamLatency, latency); }
     }
     o->child->latency.store(deviceLatency + safety + streamLatency);
-    o->route.device = info; o->route.available = 1;
     o->route.converting = o->child->converting;
     o->route.device_latency_frames = o->child->latency.load();
     o->route.converter_latency_frames = o->child->converting ? o->child->converter.delayInputFrames() : 0;

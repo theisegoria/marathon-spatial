@@ -156,7 +156,7 @@ public enum InspectorAnchor: String, Hashable, Sendable {
 /// One stage of the output chain as the chain strip draws it.
 public struct ChainStage: Hashable, Sendable, Identifiable {
     public enum Kind: String, Hashable, Sendable, CaseIterable {
-        case sources, spatial, virtualizer, roomFloor, quietListening, headphoneEQ, virtualBass, speakerCorrection, dynamics, limiter, device
+        case sources, spatial, virtualizer, roomFloor, headphoneEQ, virtualBass, crossover, speakerCorrection, quietListening, dynamics, limiter, device
     }
     public var kind: Kind
     public var title: String
@@ -199,10 +199,6 @@ public enum SignalChain {
                                       + (on ? (render.matchedRoom.map { "On, matched to your room: \($0.title)." } ?? "On.") : "Off."),
                                   anchor: .render))
         }
-        out.append(ChainStage(kind: .quietListening, title: "Quiet listening", symbol: "ear.and.waveform", isOn: o.quietListening,
-                              explanation: "Puts back the bass and treble the ear stops hearing as the master volume goes down. "
-                                  + (o.quietListening ? (render.masterGainDB >= -0.5 ? "On, with nothing to do at 0 dB." : "On.") : "Off."),
-                              anchor: .output))
         if output == .binaural {
             let on = render.headphoneEQ?.enabled ?? false
             out.append(ChainStage(kind: .headphoneEQ, title: "Headphone EQ", symbol: "headphones", isOn: on,
@@ -214,6 +210,11 @@ public enum SignalChain {
             out.append(ChainStage(kind: .virtualBass, title: "Virtual bass", symbol: "waveform.path", isOn: on,
                                   explanation: "Plays bass the speakers cannot reach as its harmonics, which the ear hears as the low note. " + (on ? "On." : "Off."),
                                   anchor: .render))
+            if render.speakerProfile == .discreteSub {
+                out.append(ChainStage(kind: .crossover, title: "80 Hz crossover", symbol: "waveform", isOn: true,
+                                      explanation: "Splits bass to a dedicated subwoofer channel when available. Stereo outputs stay full range.",
+                                      anchor: .output))
+            }
         }
         if output == .stereo || output == .speakers3D {
             let on = render.speakerCalibration?.applies(to: output) ?? false
@@ -222,6 +223,10 @@ public enum SignalChain {
                                       + (on ? "On." : render.speakerCalibration == nil ? "Not measured yet." : "Off."),
                                   anchor: .output))
         }
+        out.append(ChainStage(kind: .quietListening, title: "Quiet listening", symbol: "ear.and.waveform", isOn: o.quietListening,
+                              explanation: "Puts back the bass and treble the ear stops hearing as the master volume goes down. "
+                                  + (o.quietListening ? (render.masterGainDB >= -0.5 ? "On, with nothing to do at 0 dB." : "On.") : "Off."),
+                              anchor: .output))
         let dynamicsOn = o.dynamics != .off || o.loudnessTargetLUFS != nil
         out.append(ChainStage(kind: .dynamics, title: "Dynamics", symbol: "dial.medium", isOn: dynamicsOn,
                               explanation: "Compression and loudness normalisation on the finished mix. "

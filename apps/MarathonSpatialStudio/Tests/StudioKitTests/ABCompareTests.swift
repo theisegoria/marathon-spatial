@@ -96,7 +96,7 @@ import Testing
     r.limiter = false
     func kinds(_ r: RenderSettings) -> [ChainStage.Kind] { SignalChain.stages(for: r, sourceCount: 2).map(\.kind) }
     func on(_ r: RenderSettings) -> Set<ChainStage.Kind> { Set(SignalChain.stages(for: r, sourceCount: 2).filter(\.isOn).map(\.kind)) }
-    #expect(kinds(r) == [.sources, .spatial, .virtualizer, .roomFloor, .quietListening, .headphoneEQ, .dynamics, .limiter, .device])
+    #expect(kinds(r) == [.sources, .spatial, .virtualizer, .roomFloor, .headphoneEQ, .quietListening, .dynamics, .limiter, .device])
     #expect(on(r) == [.sources, .spatial, .device])
     #expect(SignalChain.stages(for: r, sourceCount: 2)[1].title == "HRTF")
 
@@ -112,11 +112,15 @@ import Testing
     #expect(!on(r).contains(.headphoneEQ) && !on(r).contains(.roomFloor))
 
     r.output = .speakers3D
-    #expect(kinds(r) == [.sources, .spatial, .quietListening, .virtualBass, .speakerCorrection, .dynamics, .limiter, .device])
+    #expect(kinds(r) == [.sources, .spatial, .virtualBass, .speakerCorrection, .quietListening, .dynamics, .limiter, .device])
     #expect(SignalChain.stages(for: r, sourceCount: 2)[1].title == "HRTF + Canceller")
     #expect(!on(r).contains(.virtualBass))
     r.virtualBass = 1
     #expect(on(r).contains(.virtualBass))
+    r.selectSpeakerProfile(.externalSub)
+    #expect(!kinds(r).contains(.crossover))
+    r.selectSpeakerProfile(.discreteSub)
+    #expect(kinds(r) == [.sources, .spatial, .virtualBass, .crossover, .speakerCorrection, .quietListening, .dynamics, .limiter, .device])
 
     r.output = .appleSpatial
     #expect(kinds(r) == [.sources, .spatial, .roomFloor, .quietListening, .dynamics, .limiter, .device])
