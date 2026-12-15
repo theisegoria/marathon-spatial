@@ -6,7 +6,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 
 | Item | Implementation and outstanding evidence |
 |---|---|
-| 1.1 Apple headphones | Isolated PHASE evaluation pending. Production requires processing parity and Apple headphone verification. |
+| 1.1 Apple headphones | [Isolated PHASE probe](PHASE.md) compiles. Both dry runs passed. Production requires processing parity and Apple headphone verification. |
 | 1.2 Listening checks | [Eleven matched pairs](LISTENING_CHECKS.md) verified offline. Studio records local blind verdicts. Listener evidence pending. |
 | 1.3 Output | [Configured output](OUTPUT.md) adds recovery and conversion. Offline converter checks pass. Hardware transitions pending. |
 | 1.4 Profiles | Headphones, built-in speakers, desk stereo, external sub and discrete 2.1 pending. |
@@ -14,7 +14,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 1.6 Developer experience | Corrected Studio and bank status. CI checks all 18 heads. Live examples and Swift coverage pending. |
 | 1.7 Motion | Prediction and filtering have synthetic tests. Sensor verification pending. |
 | 1.8 Hardware | Desk listening, route latency, seat, calibration and CPU versus Metal comparisons pending. |
-| 1.9 M3 | Base M3 measurements and budgets pending. M5 timings apply only to the M5. |
+| 1.9 M3 | [Profile matrix](PERFORMANCE.md) exercised on M5. Base M3 measurements and budgets pending. M5 timings apply only to the M5. |
 | 2.1–2.2 Late field | Measure frequency-dependent coherence and the convolution tail separately. |
 | 2.3 Workers | Requires base M3 baseline before parallel scheduling. |
 | 2.4–2.7 Propagation | Shared reflections, near field, air loss and speaker cancellation under evaluation. |

@@ -65,7 +65,16 @@ if(MARATHON_SPATIAL_BUILD_TOOLS)
     target_link_libraries(marathon_spatial_hrtf_catalogue PRIVATE marathon_spatial_core)
 endif()
 
-# The route latency harness plays a chirp through the default output: the one program here that makes sound. Off unless asked for,
+# Isolated probes never enter production routing and never run in CTest.
+option(MARATHON_SPATIAL_BUILD_PHASE_PROBE "Build the opt-in Apple PHASE comparison" OFF)
+if(MARATHON_SPATIAL_BUILD_PHASE_PROBE)
+    add_executable(ms_phase_probe tools/phase_probe.mm)
+    target_compile_options(ms_phase_probe PRIVATE -fobjc-arc -Wall -Wextra)
+    target_compile_features(ms_phase_probe PRIVATE cxx_std_20)
+    target_link_libraries(ms_phase_probe PRIVATE marathon_spatial_core "-framework PHASE" "-framework Foundation" "-framework AVFoundation")
+endif()
+
+# The route latency harness plays a chirp through the default output. Off unless asked for,
 # never run by ctest, and it refuses to play without --play.
 option(MARATHON_SPATIAL_BUILD_LATENCY_HARNESS "Build the route latency harness (plays sound when run with --play)" OFF)
 if(MARATHON_SPATIAL_BUILD_LATENCY_HARNESS)

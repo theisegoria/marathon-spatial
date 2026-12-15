@@ -22,9 +22,26 @@ void check(bool ok, const char* what) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    std::string profile = "legacy";
+    std::uint32_t block = 256, sources = 64, measured = 3000;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--profile" && i + 1 < argc) profile = argv[++i];
+        else if ((arg == "--block" || arg == "--sources" || arg == "--iterations") && i + 1 < argc) {
+            char* end = nullptr; const auto value = std::strtoul(argv[++i], &end, 10);
+            if (!end || *end || value > 100000) return 2;
+            if (arg == "--block") block = unsigned(value);
+            else if (arg == "--sources") sources = unsigned(value);
+            else measured = unsigned(value);
+        } else return 2;
+    }
+    if ((block != 128 && block != 256) || sources < 1 || sources > 128 || measured < 100 || measured > 100000 ||
+        (profile != "legacy" && profile != "direct" && profile != "overflow" && profile != "reflections" && profile != "stereo")) return 2;
+    const std::uint32_t hrtfVoices = profile == "direct" ? sources : profile == "overflow" ? std::min(8u, sources) : 48;
+    const std::uint32_t taps = profile == "legacy" || profile == "reflections" ? 12 : 0;
     constexpr float rate = 48000.0f;
-    constexpr std::uint32_t block = 256, sources = 64, hrtfVoices = 48, taps = 12, measured = 3000;
+
     ms_engine_desc desc;
     ms_engine_desc_default(&desc);
     desc.sample_rate = rate;
@@ -33,8 +50,10 @@ int main() {
     desc.max_hrtf_voices = hrtfVoices;
     desc.ambisonic_order = 3;
     desc.limiter = 1;
+    if (profile == "stereo") ms_speaker_layout_preset(MS_SPEAKERS_STEREO, &desc.speakers);
     ms_engine* engine = nullptr;
     check(ms_engine_create(&desc, &engine) == MS_OK, "the engine");
+    if (!engine) return 1;
     ms_hrtf* hrtf = nullptr;
     const char* dir = std::getenv("MS_TEST_HRTF_DIR") ? std::getenv("MS_TEST_HRTF_DIR") : MS_DATA_DIR;
     const bool measuredSet = ms_hrtf_load((std::string(dir) + "/sadie2_d2_kemar.mshrtf").c_str(), rate, &hrtf) == MS_OK;
@@ -54,18 +73,23 @@ int main() {
         (void)ms_source_set_buffer(engine, source, buffer, 0, 1);
         const float azimuth = 6.2831853f * float(s) / sources, distance = 1.5f + 18.0f * float(s % 8) / 8.0f;
         (void)ms_source_set_pose(engine, source, {distance * std::sin(azimuth), u(rng), -distance * std::cos(azimuth)}, {0, 0, 0});
-        ms_reflection_tap reflections[taps];
+        std::vector<ms_reflection_tap> reflections(taps);
         for (std::uint32_t t = 0; t < taps; ++t) {
             ms_vec3 d{u(rng), u(rng), u(rng)};
             const float n = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + 1e-6f;
             reflections[t] = {0.003f + 0.004f * float(t), {d.x / n, d.y / n, d.z / n}, {0.3f, 0.25f, 0.15f}};
         }
-        (void)ms_source_set_reflections(engine, source, reflections, taps);
+        (void)ms_source_set_reflections(engine, source, reflections.data(), taps);
         (void)ms_source_play(engine, source, 0);
     }
     (void)ms_engine_commit(engine);
     std::vector<float> left(block), right(block);
-    for (int i = 0; i < 100; ++i) (void)ms_engine_render(engine, left.data(), right.data(), block);
+    float* stereo[] = {left.data(), right.data()};
+    auto render = [&] {
+        if (profile == "stereo") return ms_engine_render_speakers(engine, stereo, block);
+        return ms_engine_render(engine, left.data(), right.data(), block);
+    };
+    for (int i = 0; i < 100; ++i) (void)render();
     std::vector<double> ms(measured);
     // The listener turns slowly throughout, so directions keep changing as they do in play.
     for (std::uint32_t i = 0; i < measured; ++i) {
@@ -75,7 +99,7 @@ int main() {
             (void)ms_engine_commit(engine);
         }
         const auto begin = std::chrono::steady_clock::now();
-        (void)ms_engine_render(engine, left.data(), right.data(), block);
+        (void)render();
         ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     }
     std::vector<double> sorted = ms;
@@ -90,6 +114,9 @@ int main() {
                 100 * median / period, mean, p95, p99, worst, 1000.0 * median / sources);
     // The median, because the tail moves with whatever else the machine is doing: a regression guard, not the budget.
     check(median < 0.5 * period, "median render cost under half a block (generous)");
+    const auto deadlineMisses = std::count_if(ms.begin(), ms.end(), [period](double cost) { return cost > period; });
+    std::printf("MS_BENCHMARK_JSON={\"profile\":\"%s\",\"sample_rate\":48000,\"block_frames\":%u,\"sources\":%u,\"hrtf_voice_limit\":%u,\"reflections_per_source\":%u,\"iterations\":%u,\"measured_hrtf\":%s,\"median_ms\":%.9f,\"mean_ms\":%.9f,\"p95_ms\":%.9f,\"p99_ms\":%.9f,\"worst_ms\":%.9f,\"period_ms\":%.9f,\"p99_period_fraction\":%.9f,\"deadline_misses\":%llu}\n",
+        profile.c_str(), block, sources, hrtfVoices, taps, measured, measuredSet ? "true" : "false", median, mean, p95, p99, worst, period, p99 / period, (unsigned long long)deadlineMisses);
     ms_engine_destroy(engine);
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
