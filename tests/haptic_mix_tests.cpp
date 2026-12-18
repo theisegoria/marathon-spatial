@@ -256,7 +256,7 @@ int main() {
             ms_haptic_bands* b = nullptr;
             ms_haptic_bands_create(float(rate), &gains, 0, &b);
             auto x = stereo_tone(hz, rate, 6000);
-            for (std::size_t at = 0; at < 6000; at += 32) ms_haptic_bands_process(b, x.data() + 2 * at, 32);
+            for (std::size_t at = 0; at < 6000; at += 32) ms_haptic_bands_process(b, x.data() + 2 * at, uint32_t(std::min<std::size_t>(32, 6000 - at)));
             ms_haptic_bands_destroy(b);
             return peak_after(x, 3000) / .5;
         };
