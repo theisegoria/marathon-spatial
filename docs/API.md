@@ -84,11 +84,15 @@ callback. `ms_source_play` takes an absolute frame, so starts are sample accurat
 
 ## Reflections
 
-`ms_source_set_reflections` publishes up to `MS_MAX_REFLECTION_TAPS` early reflections for a direct voice. `delay_seconds` is
-how long after the direct sound the reflection arrives, (reflected path - direct path) / speed of sound, never the absolute
-path time. The same value is right with `propagation_delay` on or off. Each tap has
-a delay, an arrival direction and three band gains. A path that persists must keep its slot index, because delay and
-gain glide from the old value. A ray tracer publishes these, and you can also write them yourself: see
+`ms_source_set_reflections_octave` publishes up to `MS_MAX_REFLECTION_TAPS` early reflections for any spatial source, direct
+or shared, each with a delay, an arrival direction and eight octave-band gains (62.5 Hz to 8 kHz). It is the path for new code,
+and `ms_acoustics_source_taps_octave` fills its taps from a traced scene. `delay_seconds` is how long after the direct sound
+the reflection arrives, (reflected path - direct path) / speed of sound, never the absolute path time. The same value is right
+with `propagation_delay` on or off. A path that persists must keep its slot index, because delay and gain glide from the old
+value. The first call allocates the source's band history, about 256 KiB, on the control thread.
+
+`ms_source_set_reflections` is the legacy path, kept for existing code: three band gains (below 400 Hz, middle, above 2.5 kHz),
+for sources holding a direct voice. A ray tracer publishes either, and you can also write them yourself: see
 [`bring_your_own_audio.c`](../examples/bring_your_own_audio.c).
 
 ## Beds and buses

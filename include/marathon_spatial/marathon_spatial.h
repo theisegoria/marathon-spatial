@@ -465,15 +465,16 @@ ms_status ms_source_set_callback(ms_engine* engine, ms_source source, ms_source_
 ms_status ms_source_play(ms_engine* engine, ms_source source, uint64_t at_frame);
 ms_status ms_source_stop(ms_engine* engine, ms_source source);
 ms_status ms_source_seek(ms_engine* engine, ms_source source, double frame);
-/* Early reflections for this source, replacing the previous list. Rendered through the ambisonic mix with its own
-   band-split delay lines, so a ray tracer can publish many per source. A slot index keeps its path: delay and gain glide
-   from the old value, so a path that persists must stay in its slot. Direct voices only. Published at the next commit. */
+/* Early reflections for this source in three bands, replacing the previous list: the legacy path, kept for existing code. Rendered
+   through the ambisonic mix with its own band-split delay lines, so a ray tracer can publish many per source. A slot index keeps
+   its path: delay and gain glide from the old value, so a path that persists must stay in its slot. Direct voices only. Published
+   at the next commit. */
 ms_status ms_source_set_reflections(ms_engine* engine, ms_source source, const ms_reflection_tap* taps, uint32_t count);
-/* Opt-in octave reflections for every spatial source, including shared-mix voices.
-   First use allocates bounded delay memory for this source on the control thread;
-   subsequent calls reuse it until engine destruction. No render allocation. An
-   ambisonic order >=1 is required. NULL/count 0 fades taps out; the legacy setter
-   restores legacy three-band/direct-voice behavior. Gains/delays must be finite. */
+/* Early reflections in eight octave bands for any spatial source, direct or shared: the path for new code (and the default in new
+   Studio projects). Slots, glides and commit as ms_source_set_reflections. First use allocates the source's band history (about
+   256 KiB) on the control thread; later calls reuse it until engine destruction. No render allocation. An ambisonic order of 1 or
+   more is required. NULL/count 0 fades the taps out, and taps published after that start from silence; the three-band setter
+   returns the source to the legacy path. Gains and delays must be finite. */
 ms_status ms_source_set_reflections_octave(ms_engine* engine, ms_source source, const ms_reflection_tap_octave* taps, uint32_t count);
 
 typedef struct ms_source_state {

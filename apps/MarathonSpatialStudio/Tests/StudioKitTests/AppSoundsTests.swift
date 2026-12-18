@@ -251,6 +251,8 @@ private struct FailingRecorder: CalibrationRecorder {
     #expect(r.speakerCalibration == nil && r.advanced == nil)
     #expect(r.advancedSettings == AdvancedRenderSettings())
     #expect(r.output == .stereo && r.reflectionOrder == 2)
+    // Eight-band reflections are the default for a new project only: an older document keeps three bands.
+    #expect(r.octaveReflections == nil && RenderSettings().octaveReflections == true)
     // A calibration or advanced block with fields missing or unknown takes the defaults.
     let partial = #"{"output":"stereo","reflectionOrder":3,"earlyReflections":true,"lateReverb":true,"reverbTrimDB":0,"masterGainDB":0,"limiter":true,"speakerCalibration":{"channels":3,"target":"someday"},"advanced":{"ambisonicOrder":12}}"#
     let p = try JSONDecoder().decode(RenderSettings.self, from: Data(partial.utf8))

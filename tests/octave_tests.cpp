@@ -311,6 +311,29 @@ int main() {
                 bankRatio == 0 ? "bit-identical" : "not bit-identical", faults, fallbacks);
     check(faults > 0 && fallbacks > 0, "faults and wide jumps were exercised");
     {
+        // An infinite gain over a silent history makes every sample inf x 0, NaN, with no infinity to exceed the limit: the tap
+        // must still be dropped, as the old renderer's finiteness check dropped it.
+        OctaveReflectionState now;
+        now.design(48000);
+        Reference old(48000);
+        old.reset();
+        const unsigned B = 128;
+        std::vector<float> silence(B, 0.f), mixNew(16 * B, 0.f), mixOld(16 * B, 0.f), mixed(B), work(OctaveReflectionState::workFloats(B));
+        OctaveTapRequest tap{};
+        tap.delay = 100;
+        std::fill_n(tap.gain, 8, std::numeric_limits<float>::infinity());
+        encodeDirection(Vec3{0, 0, -1}, 3, tap.encode);
+        unsigned faultsNew = 0, faultsOld = 0;
+        bool silent = true;
+        for (unsigned block = 0; block < 4; ++block) {
+            faultsNew += now.render(silence.data(), &tap, 1, B, 16, mixNew.data(), work.data());
+            faultsOld += old.render(silence.data(), &tap, 1, B, 16, mixOld.data(), mixed.data());
+        }
+        for (unsigned i = 0; i < 16 * B; ++i) silent = silent && mixNew[i] == 0 && mixOld[i] == 0;
+        std::printf("  an all-NaN tap: %u faults now, %u from the old renderer\n", faultsNew, faultsOld);
+        check(faultsNew == 4 && faultsOld == 4 && silent, "a tap that is NaN throughout is dropped every block and never reaches the mix");
+    }
+    {
         // A tap hears a loud source, rests while the source falls silent, and returns: it must stay silent, where the old renderer
         // replayed the rows from before the rest.
         const unsigned B = 256;

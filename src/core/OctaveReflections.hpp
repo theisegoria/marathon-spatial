@@ -206,7 +206,9 @@ struct OctaveReflectionState {
         return vfmaq_f32(vmulq_f32(i0, g0), i1, g1);
     }
 
-    // A tap's signal over one block, written to out. Returns its largest magnitude, NaN if any sample is NaN.
+    // A tap's signal over one block, written to out, each sample's two rows read and weighted band by band: the reader for a delay
+    // that jumps further than two blocks. Returns its largest magnitude, NaN if any sample is NaN (FMAX and FMAXV keep a NaN, where
+    // FMAXNM would drop it). The other readers return the same.
     template <bool glide>
     float readTap(const Tap &tap, float delay, const float *gain, unsigned B, float *out) const noexcept {
         const float *rows = history.data();

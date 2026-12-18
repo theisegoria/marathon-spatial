@@ -109,19 +109,27 @@ sustains 15% of its 64.8 GFLOP/s peak, an assumption and not a measurement.
 - Generic HRTFs have real limits on elevation and front-back cues. Measurements prove cues are present, not that a listener
   hears them.
 - `ms_engine_render` runs on one thread. Nothing divides the voices across cores yet.
-- The default three-band path assigns reflections only to sources holding a direct voice. The optional octave path also handles shared voices.
+- The legacy three-band reflection path assigns reflections only to sources holding a direct voice. The eight-band path, the one for
+  new code, also handles shared voices.
 - The default two-shelf air filter drifts at long range. The optional full-band filter has a bounded distance range.
 - Near-field correction uses a rigid sphere with each set’s fitted radius. It does not capture individual near-field pinna responses.
 
-## Optional higher-resolution paths
+## Eight-band reflections, and other higher-resolution paths
 
-The defaults above describe the legacy renderer. For an eight-band reflection path, read
-`ms_acoustics_source_taps_octave` and publish its results with `ms_source_set_reflections_octave`.
-Each band corresponds to the material's octave centre from 62.5 Hz to 8 kHz. Each opted-in
-source keeps its own history, including when it loses a direct voice. The first update
-allocates roughly 256 KiB of delay storage per source slot on the control thread. A count of
-zero fades the taps. The legacy setter restores the three-band path. Keep an ambisonic mix enabled.
-Measure the additional crossover and delay cost in the intended scene before deploying it.
+Eight-band reflections are the path for new code and the default in new Studio projects: read
+`ms_acoustics_source_taps_octave` and publish its results with `ms_source_set_reflections_octave`. Each band corresponds to the
+material's octave centre from 62.5 Hz to 8 kHz. Each source keeps its own band history, including when it loses a direct voice,
+so shared voices reflect too. The first update allocates about 256 KiB of history per source slot on the control thread. A count
+of zero fades the taps; taps published after that start from silence. The three-band setter remains for existing code and
+returns a source to the legacy path. Keep an ambisonic mix enabled.
+
+How it renders (`src/core/OctaveReflections.hpp`): the seven Linkwitz-Riley crossovers and their phase-compensating allpasses
+run as two four-lane NEON cascades, four samples per section visit, each lane doing the shared chain's arithmetic in its order,
+so the bands are the same numbers as a one-sample-at-a-time chain; the history holds one row of eight bands per sample; each tap
+interpolates gain-weighted row sums at its fractional delay; and all taps enter the ambisonic mix together, every channel of
+four samples held in registers. `tests/octave_tests.cpp` renders random scenes through it and through the previous per-sample
+renderer: every block agrees within 2e-6 of its peak, and the band history is bit-identical in a Release build. Its cost on an
+M5 is in [Performance](PERFORMANCE.md#paired-reflection-cost).
 
 See [full-band air absorption](AIR.md), [late-field tests](LATE_FIELD.md) and [near-field and
 speaker experiments](FIT.md) for the measured domains and limitations of these options.

@@ -376,7 +376,9 @@ public struct RenderSettings: Codable, Hashable, Sendable {
     /// Optional DSP upgrades. An older project has none enabled.
     public var fineRoomTail: Bool?
     public var convolutionHRTF: Bool?
-    public var octaveReflections: Bool?
+    /// Eight-band reflections, on shared voices too. On in a new project; a document saved without it (before it was the default,
+    /// or with it switched off) keeps the three-band path.
+    public var octaveReflections: Bool? = true
     public var fullBandAir: Bool?
     public mutating func selectSpeakerProfile(_ choice: SpeakerProfile) {
         speakerProfile = choice
