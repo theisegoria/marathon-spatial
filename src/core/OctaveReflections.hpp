@@ -220,9 +220,8 @@ struct OctaveReflectionState {
         return vmaxvq_f32(peak);
     }
 
-    // Scratch the readers need beside the tap signals: a block of row indices (only ever accessed as such), a block of fractions and
-    // two runs of row sums.
-    static constexpr std::size_t scratchFloats(unsigned B) noexcept { return 6ull * B + 16; }
+    // Scratch the readers need beside the tap signals: two runs of row sums.
+    static constexpr std::size_t scratchFloats(unsigned B) noexcept { return 4ull * B + 16; }
     // What render's work buffer must hold: a block per tap slot, then the readers' scratch.
     static constexpr std::size_t workFloats(unsigned B) noexcept { return std::size_t(MS_MAX_REFLECTION_TAPS) * B + scratchFloats(B); }
 
@@ -248,7 +247,7 @@ struct OctaveReflectionState {
         const std::uint32_t first = write + frames - std::uint32_t(whole);
         const float32x4_t fraction = vdupq_n_f32(whole - tap.delay), invB = vdupq_n_f32(1.f / float(B));
         const float32x4_t g0 = vld1q_f32(tap.gain), g1 = vld1q_f32(tap.gain + 4);
-        float *level = scratch + 2 * B, *change = level + B + 4;  // The first block of scratch holds only row indices (readMoving).
+        float *level = scratch, *change = scratch + B + 4;
         sums(first, B + 4, g0, g1, level);
         if constexpr (glide) sums(first, B + 4, vsubq_f32(vld1q_f32(gain), g0), vsubq_f32(vld1q_f32(gain + 4), g1), change);
         const float positions[4] = {0, 1, 2, 3};
@@ -268,57 +267,65 @@ struct OctaveReflectionState {
         return vmaxvq_f32(peak);
     }
 
-    // Two neighbouring row sums for each of four samples: [at, at + 1] per sample, split into the earlier and the later.
-    static inline void pairs(const float *run, const std::uint32_t *at, std::uint32_t low, float32x4_t &a, float32x4_t &b) noexcept {
-        const float32x4_t q01 = vcombine_f32(vld1_f32(run + (at[0] - low)), vld1_f32(run + (at[1] - low)));
-        const float32x4_t q23 = vcombine_f32(vld1_f32(run + (at[2] - low)), vld1_f32(run + (at[3] - low)));
+    // Two neighbouring row sums for each of four samples: run[offset] and run[offset + 1], split into the earlier and the later.
+    static inline void pairs(const float *run, uint32x4_t offset, float32x4_t &a, float32x4_t &b) noexcept {
+        const float32x4_t q01 = vcombine_f32(vld1_f32(run + vgetq_lane_u32(offset, 0)), vld1_f32(run + vgetq_lane_u32(offset, 1)));
+        const float32x4_t q23 = vcombine_f32(vld1_f32(run + vgetq_lane_u32(offset, 2)), vld1_f32(run + vgetq_lane_u32(offset, 3)));
         a = vuzp1q_f32(q01, q23);
         b = vuzp2q_f32(q01, q23);
     }
 
-    // A tap whose delay moves over the block. Each sample's rows and fraction are found as readTap finds them; the rows they span are
-    // summed once, and each sample interpolates its two sums. A jump wider than two blocks reads every sample's rows directly instead.
+    // A tap whose delay moves over the block. Each sample's rows and fraction are found as readTap finds them; the rows they span
+    // are summed once, and each sample interpolates its two sums, read in one piece for four samples whose rows follow one another
+    // (all but the few where the delay's whole part steps). A jump wider than two blocks reads every sample's rows directly instead.
     template <bool glide>
     float readMoving(const Tap &tap, float delay, const float *gain, unsigned B, float *out, float *scratch) const noexcept {
-        auto *at = reinterpret_cast<std::uint32_t *>(scratch);
-        float *fractions = scratch + B;
-        const float32x4_t invB = vdupq_n_f32(1.f / float(B)), from = vdupq_n_f32(tap.delay), move = vdupq_n_f32(delay - tap.delay);
-        const uint32x4_t base = vdupq_n_u32(write + frames);
-        const std::uint32_t firstIndex[4] = {0, 1, 2, 3};
-        uint32x4_t index = vld1q_u32(firstIndex), low = vdupq_n_u32(~0u), high = vdupq_n_u32(0);
-        for (unsigned t = 0; t < B; t += 4) {
-            const float32x4_t progress = vmulq_f32(vcvtq_f32_u32(index), invB), d = vfmaq_f32(from, move, progress);
-            const float32x4_t whole = vrndpq_f32(d);
-            const uint32x4_t row = vsubq_u32(vaddq_u32(base, index), vcvtq_u32_f32(whole));  // Not yet wrapped.
-            vst1q_u32(at + t, row);
-            vst1q_f32(fractions + t, vsubq_f32(whole, d));
-            low = vminq_u32(low, row);
-            high = vmaxq_u32(high, row);
-            index = vaddq_u32(index, vdupq_n_u32(4));
-        }
-        const std::uint32_t first = vminvq_u32(low), span = vmaxvq_u32(high) - first + 2;
-        if (span > 2 * B + 4) return readTap<glide>(tap, delay, gain, B, out);
-        const unsigned count = (span + 3) & ~3u;
+        // Sample t reads rows A(t) and A(t) + 1, A(t) = write + frames + t - ceil(d(t)), d(t) = delay + change t / B rounded once. d is
+        // within a thousandth of a sample of the straight line through its ends (the history is shorter than 8192 samples), so A(t)
+        // is within a row of the line through A's ends: rows from two below the smaller end to three above the larger hold every row.
+        const float invB = 1.f / float(B), change = delay - tap.delay;
+        const auto rowAt = [&](unsigned t) {
+            return write + frames + t - std::uint32_t(std::ceil(std::fma(change, float(t) * invB, tap.delay)));
+        };
+        const std::uint32_t ends[2] = {rowAt(0), rowAt(B - 1)}, first = std::min(ends[0], ends[1]) - 2;
+        const std::uint32_t span = std::max(ends[0], ends[1]) + 4 - first;
+        if (span > 2 * B + 8) return readTap<glide>(tap, delay, gain, B, out);
         const float32x4_t g0 = vld1q_f32(tap.gain), g1 = vld1q_f32(tap.gain + 4);
-        float *level = scratch + 2 * B, *change = level + 2 * B + 8;
-        sums(first, count, g0, g1, level);
-        if constexpr (glide) sums(first, count, vsubq_f32(vld1q_f32(gain), g0), vsubq_f32(vld1q_f32(gain + 4), g1), change);
-        const float positions[4] = {0, 1, 2, 3};
-        float32x4_t position = vld1q_f32(positions), peak = vdupq_n_f32(0);
+        float *level = scratch, *moving = scratch + 2 * B + 8;
+        sums(first, (span + 3) & ~3u, g0, g1, level);
+        if constexpr (glide) sums(first, (span + 3) & ~3u, vsubq_f32(vld1q_f32(gain), g0), vsubq_f32(vld1q_f32(gain + 4), g1), moving);
+        const float32x4_t scale = vdupq_n_f32(invB), from = vdupq_n_f32(tap.delay), move = vdupq_n_f32(change);
+        const uint32x4_t base = vdupq_n_u32(write + frames - first);
+        const std::uint32_t steps[4] = {0, 1, 2, 3};
+        const uint32x4_t step = vld1q_u32(steps);
+        uint32x4_t index = step;
+        float32x4_t peak = vdupq_n_f32(0);
         for (unsigned t = 0; t < B; t += 4) {
+            const float32x4_t progress = vmulq_f32(vcvtq_f32_u32(index), scale), d = vfmaq_f32(from, move, progress);
+            const float32x4_t whole = vrndpq_f32(d), fraction = vsubq_f32(whole, d);
+            const uint32x4_t offset = vsubq_u32(vaddq_u32(base, index), vcvtq_u32_f32(whole));  // A(t) - first.
+            const std::uint32_t at = vgetq_lane_u32(offset, 0);
+            const bool together = vminvq_u32(vceqq_u32(offset, vaddq_u32(vdupq_n_u32(at), step))) != 0;
             float32x4_t a, b;
-            pairs(level, at + t, first, a, b);
+            if (together) {
+                a = vld1q_f32(level + at);
+                b = vld1q_f32(level + at + 1);
+            } else
+                pairs(level, offset, a, b);
             if constexpr (glide) {
-                const float32x4_t progress = vmulq_f32(position, invB);
                 float32x4_t ca, cb;
-                pairs(change, at + t, first, ca, cb);
+                if (together) {
+                    ca = vld1q_f32(moving + at);
+                    cb = vld1q_f32(moving + at + 1);
+                } else
+                    pairs(moving, offset, ca, cb);
                 a = vfmaq_f32(a, ca, progress);
                 b = vfmaq_f32(b, cb, progress);
-                position = vaddq_f32(position, vdupq_n_f32(4));
             }
-            const float32x4_t sum = vfmaq_f32(a, vsubq_f32(b, a), vld1q_f32(fractions + t));
+            const float32x4_t sum = vfmaq_f32(a, vsubq_f32(b, a), fraction);
             vst1q_f32(out + t, sum);
             peak = vmaxq_f32(peak, vabsq_f32(sum));
+            index = vaddq_u32(index, vdupq_n_u32(4));
         }
         return vmaxvq_f32(peak);
     }
