@@ -7,6 +7,23 @@ numbers checked, not its sound or its feel.
 ## Unreleased
 
 ### Changed
+- Eight-band (octave) early reflections are restructured for throughput (`src/core/OctaveReflections.hpp`). The seven
+  crossovers and their phase-compensating allpasses run as two four-lane NEON cascades, four samples per section visit, each
+  lane doing the shared chain's arithmetic in its order, so the bands are bit-identical to the old one-sample-at-a-time chain;
+  the history holds one row of eight bands per sample; a tap interpolates gain-weighted row sums at its fractional delay; and
+  all taps enter the ambisonic mix together with every channel of four samples held in registers. A new test
+  (`tests/octave_tests.cpp`) renders random scenes (taps appearing, moving, jumping, changing gain and direction, fading,
+  faulting, resting) at ambisonic orders 1 to 3 and blocks of 64 to 512 frames through this and the previous renderer: every
+  block agrees within 2e-6 of its peak (worst seen 1.04e-6), the same taps fault in the same blocks, under ASan and UBSan too.
+  On a busy M5 at 64 sources and 256-frame blocks, the eight-band reflections now cost about 1.07 ms of a block, what the
+  three-band reflections cost at 48 direct voices, against 3.87 ms before; with every tap's delay, gain and direction moving
+  in every block, about 1.4 ms (1.4 times the three-band path). Each engine gains a scratch buffer of 28 blocks of floats
+  (57 KiB at 512 frames, 28 KiB at 256); per-source history is unchanged at 256 KiB. Not listened to.
+- Eight-band reflections are the path for new code: the default in a new Studio project (a document saved without the
+  setting keeps three bands), in the C example and in the documentation, and the Swift wrapper's `setReflections` takes
+  `OctaveReflectionTap`. `ms_source_set_reflections`, the three-band path, stays and is unchanged; a host chooses per
+  source by the setter it calls.
+- The cost test takes `--moving-taps` and a `dry` profile, and `tools/benchmark_profiles.py --moving-taps` passes it on.
 - Full-band air absorption (`MS_AIR_ABSORPTION_FULL_BAND`) renders its 256-tap FIR over a contiguous input line, sixteen
   outputs at a time in NEON registers, and computes the per-block coefficient glide as the previous kernel's output faded
   into the new kernel's (the same filter: an FIR is linear in its coefficients). One FIR per block while a source's distance
@@ -14,6 +31,13 @@ numbers checked, not its sound or its feel.
   of chunking. In a host's busy-scene check on an M5 (48 direct voices in a ringing room, a loaded machine) its cost fell
   from about 6 ms to about 1.3 ms of render CPU per 16.7 ms of audio. Per-source storage grows from about 2 to 4 KiB.
   Not listened to; the default stays the legacy shelf filter.
+
+### Fixed
+- Eight-band reflections that returned after a rest (every tap withdrawn and faded) replayed up to 170 ms of what the source
+  had played before the rest: the band history stopped with the bank and was read again as it stood. The bank now starts
+  again from silence (the history is cleared once).
+- The haptic band-stage test wrote 16 frames past its tone buffer (AddressSanitizer: heap-buffer-overflow); the library was
+  not at fault.
 
 ## 0.3.0 - 2026-12-15
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Octave reflections against the implementation they replace. The reference below is the per-sample renderer the engine used until
 // December 2026, copied unchanged apart from taking its taps as requests (delay in samples, gains with the bus product, encode gains)
 // and one fix both now share: when the bank starts again after resting with no taps, its history and sections start from silence

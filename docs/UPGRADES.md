@@ -18,7 +18,7 @@ Changes land on main as they pass their focused checks. Find the exact revision 
 | 2.1 Diffuse tail | [Third-octave feedback network](LATE_FIELD.md) meets the 0.1 error target on three fixtures. Listen for modulation before enabling it. |
 | 2.2 Convolution | [Signed covariance decoder](LATE_FIELD.md) meets the 0.1 target on the same three fixtures. Listening pending. |
 | 2.3 Workers | Awaiting a base M3 baseline. Rendering remains single-threaded. |
-| 2.4 Reflections | [Eight-band shared reflections](CORE.md) cover direct and overflow voices when enabled. The [paired cost check](PERFORMANCE.md#paired-reflection-cost) exceeded the median guard at 64 sources on a busy host. |
+| 2.4 Reflections | [Eight-band shared reflections](CORE.md) cover direct and overflow voices; the path for new code and the default in new Studio projects. Restructured on 18 December 2026: at 64 sources they now cost what the three-band path costs at 48 voices (they cost 2.7 times as much before), in the [paired cost check](PERFORMANCE.md#paired-reflection-cost) on a busy M5. Output agrees with the previous renderer within 2e-6 of each block's peak. |
 | 2.5 Near field | [Held-out timing](FIT.md) improved for all 18 measured heads. The fitted-radius option still needs near-field measurements and listening. |
 | 2.6 Air | [Optional full-band filtering](AIR.md) reduced worst response error from 4.575 to 0.00073 dB over the tested domain. |
 | 2.7 Cancellation | Studio supplies measured speakers when available. [Halving the delay](FIT.md) lost 3.984 dB of simulated separation, so the default remains 5.33 ms. Toe-in and seat checks remain open. |

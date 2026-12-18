@@ -2,7 +2,7 @@
 
 The no-argument `marathon_spatial_cost_tests` invocation retains the original CTest workload: 64 sources, 48 direct HRTF voices, order-three overflow, twelve reflections per source, 256 frames at 48 kHz, 100 warm-up blocks and 3,000 measured blocks. Its median-under-half-a-block regression guard is unchanged. This is a regression threshold, not proof of a shipping voice budget or M3 performance.
 
-The same executable accepts `--profile direct|overflow|reflections|octave|stereo`, `--block 128|256`, `--sources 1..128` and `--iterations 100..100000`. Direct gives every source a direct HRTF voice, overflow limits direct voices to eight, reflections uses the original 48-voice/twelve-tap setup, and stereo renders a two-speaker engine through the speaker API. The scenarios isolate renderer workloads; they are not automatic device-profile settings or measured product presets. Stereo tests channel rendering, not a calibrated crosstalk plant.
+The same executable accepts `--profile direct|overflow|reflections|octave|stereo|dry`, `--block 128|256`, `--sources 1..128`, `--iterations 100..100000` and `--moving-taps`. Direct gives every source a direct HRTF voice, overflow limits direct voices to eight, reflections uses the original 48-voice/twelve-tap setup, octave the same taps in eight bands, dry the 48 voices with no reflections (so a reflection profile less dry is what its reflections cost), and stereo renders a two-speaker engine through the speaker API. `--moving-taps` republishes every tap before every block, outside the timer, with its delay drifting by up to 10 samples, its gains by 10 % and its direction turning a little: every delay, gain and direction glides in every block, the most a tracer could ask. The scenarios isolate renderer workloads; they are not automatic device-profile settings or measured product presets. Stereo tests channel rendering, not a calibrated crosstalk plant.
 
 Each run prints `MS_BENCHMARK_JSON=` followed by one JSON object with workload parameters, actual measured-versus-sphere HRTF selection, mean/median/p95/p99/worst milliseconds, period fraction and deadline misses. Human-readable output and the CTest exit status remain available. A median regression failure still emits its metrics. Listener direction changes every sixteen blocks outside the timed render; the seed and input are deterministic. Control-thread setup, route conversion, device latency, PHASE and system workload are outside these costs.
 
@@ -46,5 +46,29 @@ preserves the report and exits unsuccessfully if any median reaches half a block
 A 15 December 2026 smoke check ran two repeats, 100 timed blocks each, at both 128 and
 256 frames on a busy arm64 Mac using the measured HRTF. Both profiles met the median
 guard with 16 sources. All four 64-source octave runs exceeded it, with median ratios
-between 2.13 and 4.57. Both profiles missed deadlines under contention. Recheck on an
-idle target before drawing conclusions about capacity. The default renderer is unchanged.
+between 2.13 and 4.57. Both profiles missed deadlines under contention.
+
+The eight-band path was then restructured (`src/core/OctaveReflections.hpp`, see
+[CORE](CORE.md#eight-band-reflections-and-other-higher-resolution-paths)). On 18 December 2026
+the same Release build of the cost test was linked against the library before and after,
+and the two alternated through three rounds on a base M5 (Mac17,2, 10 cores) at 64
+sources, 256 frames and 2,000 timed blocks, with the measured HRTF. The machine was busy
+with other work throughout: load averages 41 to 62. Medians of the three rounds' medians,
+milliseconds per block (5.33 ms):
+
+| Workload | dry | three-band | eight-band before | eight-band after |
+|---|---|---|---|---|
+| Fixed taps, listener turning | 0.56 | 1.61 / 1.65 | 4.43 | 1.63 |
+| Every tap moving (`--moving-taps`) | 0.58 / 0.56 | 1.53 / 1.54 | 4.47 | 1.95 |
+
+Where two figures are given, the first is the build before and the second after: the
+three-band and dry workloads run the same code in both, a check on how much the load
+drifted. With fixed taps the eight-band reflections (64 sources) cost what the three-band
+reflections (48 direct voices) cost, about 1.07 ms of the block on this loaded machine,
+against 3.87 ms before. With every tap moving in every block they cost about 1.4 ms, 1.4
+times the three-band path, or about the same per reflected source. p99 times on this
+machine ranged from 6 to 129 ms for every workload, before and after: contention, not
+render cost. A quiet-machine run and the base M3 are still open. A micro-benchmark of
+the eight-band state alone (64 sources, 12 taps, order 3, 256 frames, 10th percentile
+under the same load) puts the crossover bank at about 2.5 us per source per block, fixed
+taps at about 5 us all told, and every delay, gain and direction gliding at about 8 us.

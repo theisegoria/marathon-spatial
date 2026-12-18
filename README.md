@@ -133,6 +133,7 @@ Marathon Spatial is being built in the open, and not everything above runs yet.
 | Modal analysis, synthesis, contact, fracture and material acoustics | In the tree, with CPU tests |
 | Reflection tracing on the CPU | In the tree, with CPU tests |
 | Reflection tracing with Metal ray tracing | [Offline CPU comparison passed on M5](docs/UPGRADES.md) |
+| Eight-band early reflections, 62.5 Hz to 8 kHz, on direct and shared voices (`ms_source_set_reflections_octave`) | In the tree, with CPU tests against the previous renderer (within 2e-6 of each block's peak; bands bit-identical); the path for new code and the default in new Studio projects; at 64 sources about the cost of the three-band path at 48 voices on an M5 ([Performance](docs/PERFORMANCE.md#paired-reflection-cost)). Not listened to |
 | Late reverb, room acoustics and portals | In the tree, with CPU tests |
 | Convolution reverb from the traced energy field, hybrid with the feedback network | In the tree, with CPU tests; on by default in Studio |
 | Edge diffraction, one or two edges, validated by rays | In the tree, with CPU tests; on by default |
