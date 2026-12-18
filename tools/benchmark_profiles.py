@@ -35,7 +35,7 @@ def compare_pair(first, second):
     a, b = sorted((first, second), key=lambda run: run["metrics"]["reflection_bands"])
     base, octave = a["metrics"], b["metrics"]
     keys = ("sample_rate", "block_frames", "sources", "hrtf_voice_limit", "reflections_per_source",
-            "iterations", "measured_hrtf")
+            "iterations", "measured_hrtf", "moving_taps")
     if (a["repeat"] != b["repeat"] or any(base[k] != octave[k] for k in keys)
             or (base["profile"], octave["profile"]) != ("reflections", "octave")
             or (base["reflection_bands"], octave["reflection_bands"]) != (3, 8)
@@ -61,6 +61,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--compare-reflections", action="store_true",
                         help="Pair three-band and eight-band workloads, alternating execution order")
+    parser.add_argument("--moving-taps", action="store_true",
+                        help="Republish every reflection tap before every block with drifting delay, gains and direction")
     args = parser.parse_args()
     if not 1 <= args.repeats <= 10 or not 100 <= args.iterations <= 100000 or any(n < 1 or n > 128 for n in args.sources):
         parser.error("repeats 1..10, iterations 100..100000, sources 1..128 required")
@@ -87,7 +89,7 @@ def main():
             report["reflection_pairs"] = []
         for profile, block, sources, repeat in workloads(args):
             invocation = [str(executable), "--profile", profile, "--block", str(block),
-                          "--sources", str(sources), "--iterations", str(args.iterations)]
+                          "--sources", str(sources), "--iterations", str(args.iterations)] + (["--moving-taps"] if args.moving_taps else [])
             result = subprocess.run(invocation, text=True, capture_output=True, check=False,
                                     env={**os.environ, "MS_TEST_HRTF_DIR": str(hrtf.parent)})
             records = [line.split("=", 1)[1] for line in result.stdout.splitlines() if line.startswith("MS_BENCHMARK_JSON=")]
