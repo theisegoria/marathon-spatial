@@ -26,6 +26,59 @@ unsigned noise(void *user, float *output, unsigned n) {
     }
     return n;
 }
+struct Gate {
+    Noise noise;
+    bool on = true;
+};
+unsigned gated(void *user, float *output, unsigned n) {
+    auto &g = *static_cast<Gate *>(user);
+    if (g.on) return noise(&g.noise, output, n);
+    std::fill_n(output, n, 0.f);
+    return n;
+}
+// Energy after an octave tap rests (no taps published) while its source falls silent, then returns.
+double energyAfterRest() {
+    ms_engine_desc d;
+    ms_engine_desc_default(&d);
+    d.max_sources = 1;
+    d.max_hrtf_voices = 0;
+    d.ambisonic_order = 1;
+    d.limiter = 0;
+    ms_engine *engine = nullptr;
+    if (ms_engine_create(&d, &engine) != MS_OK) return -1;
+    ms_engine_set_hrtf(engine, referenceHrtf);
+    ms_source source;
+    ms_source_create(engine, &source);
+    ms_source_params p;
+    ms_source_params_default(&p);
+    p.position = {0, 0, -2};
+    p.mode = MS_SPATIAL_AMBISONIC;
+    p.air_absorption = 0;
+    p.doppler = 0;
+    ms_source_set_params(engine, source, &p);
+    Gate gate;
+    ms_source_set_callback(engine, source, gated, &gate);
+    ms_reflection_tap_octave tap{};
+    tap.delay_seconds = .1f;
+    tap.direction = {1, 0, 0};
+    std::fill_n(tap.gain, 8, 1.f);
+    ms_source_set_reflections_octave(engine, source, &tap, 1);
+    ms_source_play(engine, source, 0);
+    ms_engine_commit(engine);
+    std::vector<float> l(24000), r(24000);
+    ms_engine_render(engine, l.data(), r.data(), 24000);  // Half a second of noise, heard by the tap.
+    gate.on = false;
+    ms_source_set_reflections_octave(engine, source, nullptr, 0);
+    ms_engine_commit(engine);
+    ms_engine_render(engine, l.data(), r.data(), 14400);  // The tap fades and rests; the source is silent.
+    ms_source_set_reflections_octave(engine, source, &tap, 1);
+    ms_engine_commit(engine);
+    ms_engine_render(engine, l.data(), r.data(), 9600);  // The tap returns.
+    double e = 0;
+    for (unsigned i = 0; i < 9600; ++i) e += double(l[i]) * l[i] + double(r[i]) * r[i];
+    ms_engine_destroy(engine);
+    return e;
+}
 struct Audio {
     std::vector<float> l, r;
 };
@@ -131,6 +184,9 @@ int main() {
         std::printf("band %d own %.2f dB far %.2f dB\n", band, nearGain, farGain);
         check(nearGain > -15.f && farGain < nearGain - 20.f, "octave gains independently suppress distant bands");
     }
+    const double rested = energyAfterRest();
+    std::printf("energy after a rested tap returns to a silent source %.3g\n", rested);
+    check(rested >= 0 && rested < 1e-12, "a returning octave tap starts from silence, not from rows written before its rest");
     ms_engine_desc desc;
     ms_engine_desc_default(&desc);
     desc.max_sources = 1;

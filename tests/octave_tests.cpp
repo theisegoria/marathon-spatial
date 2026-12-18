@@ -1,5 +1,7 @@
 // Octave reflections against the implementation they replace. The reference below is the per-sample renderer the engine used until
-// December 2026, copied unchanged apart from taking its taps as requests (delay in samples, gains with the bus product, encode gains):
+// December 2026, copied unchanged apart from taking its taps as requests (delay in samples, gains with the bus product, encode gains)
+// and one fix both now share: when the bank starts again after resting with no taps, its history and sections start from silence
+// (the old renderer kept rows from before the rest, so returning taps replayed stale sound; the last check below shows it):
 // a shared chain of 49 sections run one sample at a time into eight band lines, and each tap interpolating and weighting every band
 // for every sample, then entering the ambisonic mix channel by channel. Both render the same random scenes: several sources into one
 // mix, taps that appear, move, jump, change gain and direction, fade out and fault, silences that stop the bank, and resets, at every
@@ -40,6 +42,7 @@ struct Reference {
     Aligned<float> history;
     Biquad low[7][2], high[7][2], allpass[21];
     unsigned write{};
+    bool stopped{}, clearOnResume{true};
     struct Tap {
         float delay{}, gain[8]{}, encode[16]{};
         bool active{};
@@ -61,21 +64,29 @@ struct Reference {
             }
         }
     }
-    void reset() {
+    void clearBands() {
         std::fill_n(history.data(), 8ull * kFrames, 0.f);
         write = 0;
-        for (auto &tap : taps) tap = {};
         for (auto &pair : low)
             for (auto &q : pair) q.clear();
         for (auto &pair : high)
             for (auto &q : pair) q.clear();
         for (auto &q : allpass) q.clear();
+        stopped = false;
+    }
+    void reset() {
+        clearBands();
+        for (auto &tap : taps) tap = {};
     }
     unsigned render(const float *dry, const OctaveTapRequest *requests, unsigned count, unsigned B, unsigned channels, float *mix,
                     float *mixed) {
         bool active = count > 0;
         for (const auto &tap : taps) active = active || tap.active;
-        if (!active) return 0;
+        if (!active) {
+            stopped = true;
+            return 0;
+        }
+        if (stopped && clearOnResume) clearBands();
         const auto section = [](Biquad &q, float x) {
             q.process(&x, 1);
             return x;
@@ -299,6 +310,39 @@ int main() {
     std::printf("  worst mix difference %.3g of peak; bands %.3g of peak (%s); %u faults and %u wide jumps exercised\n", worstRatio, bankRatio,
                 bankRatio == 0 ? "bit-identical" : "not bit-identical", faults, fallbacks);
     check(faults > 0 && fallbacks > 0, "faults and wide jumps were exercised");
+    {
+        // A tap hears a loud source, rests while the source falls silent, and returns: it must stay silent, where the old renderer
+        // replayed the rows from before the rest.
+        const unsigned B = 256;
+        OctaveReflectionState now;
+        now.design(48000);
+        Reference old(48000);
+        old.clearOnResume = false;
+        old.reset();
+        std::vector<float> loud(B), quiet(B, 0.f), mixNew(16 * B), mixOld(16 * B), mixed(B), work(OctaveReflectionState::workFloats(B));
+        std::mt19937 rng(3);
+        std::uniform_real_distribution<float> u(-1.f, 1.f);
+        OctaveTapRequest tap{};
+        tap.delay = 3000;
+        std::fill_n(tap.gain, 8, 1.f);
+        encodeDirection(Vec3{1, 0, 0}, 3, tap.encode);
+        double heardNew = 0, heardOld = 0;
+        for (unsigned block = 0; block < 60; ++block) {
+            for (float &x : loud) x = u(rng);
+            const bool playing = block < 20, tapped = block < 20 || block >= 30;
+            std::fill(mixNew.begin(), mixNew.end(), 0.f);
+            std::fill(mixOld.begin(), mixOld.end(), 0.f);
+            now.render(playing ? loud.data() : quiet.data(), &tap, tapped ? 1 : 0, B, 16, mixNew.data(), work.data());
+            old.render(playing ? loud.data() : quiet.data(), &tap, tapped ? 1 : 0, B, 16, mixOld.data(), mixed.data());
+            if (block >= 30)
+                for (unsigned i = 0; i < 16 * B; ++i) {
+                    heardNew += double(mixNew[i]) * mixNew[i];
+                    heardOld += double(mixOld[i]) * mixOld[i];
+                }
+        }
+        std::printf("  energy after the rest: %.3g now, %.3g from the old renderer's stale rows\n", heardNew, heardOld);
+        check(heardNew == 0 && heardOld > 1, "a tap returning after a rest starts from silence, not from rows written before it");
+    }
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

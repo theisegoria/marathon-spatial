@@ -735,7 +735,7 @@ void renderOctaveReflections(ms_engine& e, RenderSource& source, const SourceSna
         source.octaveReflections = state;
     }
     const std::uint32_t count = snap.octaveReflectionCount;
-    if (!count && !state->anyActive()) return;
+    if (state->rest(count)) return;
     const std::uint32_t B = e.B, order = std::min(e.desc.ambisonic_order, kReflectionOrder), channels = (order + 1) * (order + 1);
     OctaveTapRequest requests[MS_MAX_REFLECTION_TAPS];
     for (std::uint32_t i = 0; i < count; ++i) {

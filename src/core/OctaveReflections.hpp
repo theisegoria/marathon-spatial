@@ -63,6 +63,7 @@ struct OctaveReflectionState {
     SectionState lowState[lowSections]{}, highState[highSections]{};
     Aligned<float> history;  // frames rows of eight bands.
     std::uint32_t write{};
+    bool stopped{};  // The bank has stopped with the last tap, so the history no longer follows the source.
     Tap taps[MS_MAX_REFLECTION_TAPS]{};
 
     // The crossovers, compensation allpasses and lanes. Allocates the history.
@@ -114,12 +115,18 @@ struct OctaveReflectionState {
         reset();
     }
 
-    // Silence: the history, the bank and every tap.
-    void reset() noexcept {
+    // Silence: the history and the bank.
+    void clearBands() noexcept {
         std::fill_n(history.data(), std::size_t(frames) * bands, 0.f);
         write = 0;
         for (auto &s : lowState) s = {vdupq_n_f32(0), vdupq_n_f32(0)};
         for (auto &s : highState) s = {vdupq_n_f32(0), vdupq_n_f32(0)};
+        stopped = false;
+    }
+
+    // Silence: the history, the bank and every tap.
+    void reset() noexcept {
+        clearBands();
         for (auto &tap : taps) tap = {};
     }
 
@@ -127,6 +134,13 @@ struct OctaveReflectionState {
         for (const auto &tap : taps)
             if (tap.active) return true;
         return false;
+    }
+
+    // True when no tap is asked for or still fading: the bank rests this block, and starts again from silence.
+    bool rest(unsigned count) noexcept {
+        if (count || anyActive()) return false;
+        stopped = true;
+        return true;
     }
 
     // Four samples through count sections. The arithmetic and its order are the scalar section's (Biquad::process).
@@ -373,11 +387,14 @@ struct OctaveReflectionState {
     }
 
     // One block. requests[i] for slots below count; active slots past it fade out. The bank runs only while some tap is in use, and
-    // the taps add into mix, channels rows of B (4, 9 or 16 channels). work holds workFloats(B) floats. Returns the taps
-    // dropped for a non-finite or excessive block.
+    // starts again from silence after a rest. The taps add into mix, channels rows of B (4, 9 or 16 channels). work holds
+    // workFloats(B) floats. Returns the taps dropped for a non-finite or excessive block.
     unsigned render(const float *dry, const OctaveTapRequest *requests, unsigned count, unsigned B, unsigned channels, float *mix,
                     float *work) noexcept {
-        if (!count && !anyActive()) return 0;
+        if (rest(count)) return 0;
+        // The rows from before a rest hold what the source played then, not what it has played since: taps that start again
+        // start from silence (cleared once, 256 KiB), not from a stale echo.
+        if (stopped) clearBands();
         filter(dry, B);
         Term terms[MS_MAX_REFLECTION_TAPS];
         unsigned termCount = 0, faults = 0;
