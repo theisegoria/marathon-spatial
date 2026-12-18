@@ -29,19 +29,18 @@
 
 static float length(ms_vec3 v) { return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z); }
 
-/* First-order image of the source in a plane through `point` with unit normal `normal`. */
-static ms_reflection_tap image_tap(ms_vec3 source, ms_vec3 point, ms_vec3 normal, float reflectance_low, float reflectance_high) {
+/* First-order image of the source in a plane through `point` with unit normal `normal`. The surface reflects reflectance_low at
+   62.5 Hz and reflectance_high at 8 kHz, and in between on a straight line across the eight octave bands. */
+static ms_reflection_tap_octave image_tap(ms_vec3 source, ms_vec3 point, ms_vec3 normal, float reflectance_low, float reflectance_high) {
     const float distance_to_plane = (source.x - point.x) * normal.x + (source.y - point.y) * normal.y + (source.z - point.z) * normal.z;
     const ms_vec3 image = {source.x - 2.f * distance_to_plane * normal.x, source.y - 2.f * distance_to_plane * normal.y,
                            source.z - 2.f * distance_to_plane * normal.z};
     const float path = length(image);
-    const float mid = 0.5f * (reflectance_low + reflectance_high);
-    ms_reflection_tap tap;
+    ms_reflection_tap_octave tap;
     tap.delay_seconds = (path - length(source)) / 343.f;
     tap.direction = (ms_vec3){image.x / path, image.y / path, image.z / path};
-    tap.gain[0] = reflectance_low / path;
-    tap.gain[1] = mid / path;
-    tap.gain[2] = reflectance_high / path;
+    for (int band = 0; band < (int)MS_REFLECTION_OCTAVE_BANDS; ++band)
+        tap.gain[band] = (reflectance_low + (reflectance_high - reflectance_low) * (float)band / (MS_REFLECTION_OCTAVE_BANDS - 1)) / path;
     return tap;
 }
 
@@ -88,7 +87,7 @@ int main(int argument_count, char** arguments) {
     CHECK(ms_source_set_params(engine, source, &params));
 
     /* A 6 x 3 x 5 m room around the listener: plaster walls, a carpeted floor. Slots stay stable, as paths would. */
-    const ms_reflection_tap taps[] = {
+    const ms_reflection_tap_octave taps[] = {
         image_tap(position, (ms_vec3){3.f, 0.f, 0.f}, (ms_vec3){-1.f, 0.f, 0.f}, 0.9f, 0.8f),
         image_tap(position, (ms_vec3){-3.f, 0.f, 0.f}, (ms_vec3){1.f, 0.f, 0.f}, 0.9f, 0.8f),
         image_tap(position, (ms_vec3){0.f, 0.f, -2.5f}, (ms_vec3){0.f, 0.f, 1.f}, 0.9f, 0.8f),
@@ -96,7 +95,7 @@ int main(int argument_count, char** arguments) {
         image_tap(position, (ms_vec3){0.f, -1.5f, 0.f}, (ms_vec3){0.f, 1.f, 0.f}, 0.8f, 0.3f),
         image_tap(position, (ms_vec3){0.f, 1.5f, 0.f}, (ms_vec3){0.f, -1.f, 0.f}, 0.9f, 0.8f),
     };
-    CHECK(ms_source_set_reflections(engine, source, taps, (uint32_t)(sizeof taps / sizeof taps[0])));
+    CHECK(ms_source_set_reflections_octave(engine, source, taps, (uint32_t)(sizeof taps / sizeof taps[0])));
     CHECK(ms_source_play(engine, source, 0));
     CHECK(ms_engine_commit(engine));
 

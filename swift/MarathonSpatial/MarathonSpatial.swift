@@ -72,6 +72,7 @@ public final class HRTF: @unchecked Sendable {
 
 public typealias SourceParameters = ms_source_params
 public typealias ReflectionTap = ms_reflection_tap
+public typealias OctaveReflectionTap = ms_reflection_tap_octave
 
 /// The spatial engine. Setters write a working copy and `commit()` publishes it to the render side as one snapshot.
 /// All setters may be called from any thread. One thread at a time renders.
@@ -253,8 +254,15 @@ public final class SpatialEngine: @unchecked Sendable {
     public func stop(_ source: Source) throws { try check(ms_source_stop(handle, source.id)) }
     public func seek(_ source: Source, toFrame frame: Double) throws { try check(ms_source_seek(handle, source.id, frame)) }
 
+    /// Early reflections in three bands, for a source holding a direct voice: the legacy path.
     public func setReflections(_ taps: [ReflectionTap], for source: Source) throws {
         try taps.withUnsafeBufferPointer { try check(ms_source_set_reflections(handle, source.id, $0.baseAddress, UInt32(taps.count))) }
+    }
+
+    /// Early reflections in eight octave bands, 62.5 Hz to 8 kHz, for any spatial source, direct or shared: the path for new code.
+    /// The first call allocates the source's band history (about 256 KiB) on this thread. Needs an ambisonic order of 1 or more.
+    public func setReflections(_ taps: [OctaveReflectionTap], for source: Source) throws {
+        try taps.withUnsafeBufferPointer { try check(ms_source_set_reflections_octave(handle, source.id, $0.baseAddress, UInt32(taps.count))) }
     }
 
     public func state(of source: Source) throws -> ms_source_state {
