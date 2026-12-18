@@ -106,6 +106,50 @@ int main() {
         offset += n;
     }
     assert(a == b);
+    // Against the filter written directly: every tap's coefficient glides from the previous distance's to this one's over a call, and
+    // the input history is a ring. The state's two-FIR form is the same filter; only the order of rounding differs.
+    {
+        constexpr unsigned taps = AirAbsorptionBank::taps;
+        std::array<float, taps> ring{}, from{}, to{};
+        unsigned cursor = 0;
+        bool primed = false;
+        const auto direct = [&](float metres, float *x, unsigned frames) {
+            bank.coefficients(metres, to.data());
+            if (!primed) {
+                from = to;
+                primed = true;
+            }
+            for (unsigned n = 0; n < frames; ++n) {
+                ring[cursor] = x[n];
+                const double f = double(n + 1) / frames;
+                double sum = 0;
+                for (unsigned k = 0; k < taps; ++k)
+                    sum += double(ring[(cursor - k) & (taps - 1)]) * (double(from[k]) + f * (double(to[k]) - double(from[k])));
+                x[n] = float(sum);
+                cursor = (cursor + 1) & (taps - 1);
+            }
+            from = to;
+        };
+        std::vector<float> fast(6000), slow;
+        for (unsigned i = 0; i < fast.size(); ++i)
+            fast[i] = .5f * std::sin(float(i) * .031f) + .25f * std::sin(float(i) * 1.7f);
+        slow = fast;
+        AirAbsorptionState state;
+        const float metres[] = {10, 12.5f, 12.5f, 30, 0, 255, 300, 3};
+        const unsigned lengths[] = {256, 128, 700, 64, 1000, 333, 512, 3007};
+        float worst = 0, peak = 0;
+        for (unsigned call = 0, at = 0; call < 8; at += lengths[call], ++call) {
+            state.process(bank, metres[call], fast.data() + at, lengths[call]);
+            direct(metres[call], slow.data() + at, lengths[call]);
+        }
+        for (unsigned i = 0; i < fast.size(); ++i) {
+            worst = std::max(worst, std::abs(fast[i] - slow[i]));
+            peak = std::max(peak, std::abs(slow[i]));
+        }
+        std::printf("Air FIR against the direct glide: worst difference %.3g at peak %.3g over distance changes and odd lengths\n",
+                    double(worst), double(peak));
+        assert(worst < 1e-5f * std::max(peak, 1.f));
+    }
     std::array<float, AirAbsorptionBank::taps> limit{};
     bank.coefficients(256, kernel.data());
     bank.coefficients(1000, limit.data());

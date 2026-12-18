@@ -4,6 +4,17 @@ Notable changes to Marathon Spatial. Versions follow [Semantic Versioning](https
 may change the API. "Not listened to" and "never felt" in the README mean what they say: a feature with CPU tests has had its
 numbers checked, not its sound or its feel.
 
+## Unreleased
+
+### Changed
+- Full-band air absorption (`MS_AIR_ABSORPTION_FULL_BAND`) renders its 256-tap FIR over a contiguous input line, sixteen
+  outputs at a time in NEON registers, and computes the per-block coefficient glide as the previous kernel's output faded
+  into the new kernel's (the same filter: an FIR is linear in its coefficients). One FIR per block while a source's distance
+  holds, two while it changes. Output agrees with the direct per-tap glide to 8.3e-7 at a peak of 0.73 and stays independent
+  of chunking. In a host's busy-scene check on an M5 (48 direct voices in a ringing room, a loaded machine) its cost fell
+  from about 6 ms to about 1.3 ms of render CPU per 16.7 ms of audio. Per-source storage grows from about 2 to 4 KiB.
+  Not listened to; the default stays the legacy shelf filter.
+
 ## 0.3.0 - 2026-12-15
 
 Everything since 0.2.0, including the work published after that tag without a release. Every C API change is an addition:
