@@ -100,7 +100,7 @@ if(MARATHON_SPATIAL_BUILD_TESTS)
     # A dylib, because interposing only works from one. It counts allocations and blocking calls on one chosen thread.
     add_library(marathon_spatial_rt_probe SHARED tests/core/RtProbe.cpp)
     target_compile_features(marathon_spatial_rt_probe PRIVATE cxx_std_20)
-    foreach(probe IN ITEMS air reflection_band)
+    foreach(probe IN ITEMS air reflection_band octave)
         add_executable(marathon_spatial_${probe}_tests tests/${probe}_tests.cpp)
         target_include_directories(marathon_spatial_${probe}_tests PRIVATE src)
         target_compile_options(marathon_spatial_${probe}_tests PRIVATE -UNDEBUG)

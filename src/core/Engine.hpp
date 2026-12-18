@@ -17,6 +17,7 @@
 #include "Crosstalk.hpp"
 #include "Fft.hpp"
 #include "HeadLatency.hpp"
+#include "OctaveReflections.hpp"
 #include "Speakers.hpp"
 #include "SpeakerCorrection.hpp"
 #include "marathon_spatial/marathon_spatial_profile.h"
@@ -31,21 +32,14 @@ struct BufferObject {
     std::uint32_t channels{};
 };
 
-// Allocated lazily on the control side, retained per source slot for engine life.
-// Only the render thread changes delay/filter state after publication.
-struct OctaveReflectionState {
-    Aligned<float> history;
-    Biquad low[7][2], high[7][2], allpass[21];
-    std::uint32_t write{};
-    struct Tap { float delay{}, gain[8]{}, encode[16]{}; bool active{}; } taps[MS_MAX_REFLECTION_TAPS];
-};
-
 struct SourceSnapshot {
     ms_source_params params;
     std::uint32_t reflectionCount;
     ms_reflection_tap reflections[MS_MAX_REFLECTION_TAPS];
     std::uint32_t octaveReflectionCount{};
     ms_reflection_tap_octave octaveReflections[MS_MAX_REFLECTION_TAPS]{};
+    // Allocated lazily on the control side, retained per source slot for engine life. Only the render thread changes it after
+    // publication.
     OctaveReflectionState* octaveReflectionState{};
 };
 struct BedSnapshot {
@@ -209,6 +203,7 @@ struct RenderBus {
 inline constexpr float kAirShelfHz[2] = {4000.0f, 12000.0f};
 inline constexpr std::uint32_t kDelayFrames = 1024;  // Fits the largest onset delay, a block and the interpolator.
 inline constexpr std::uint32_t kReflectionFrames = 8192;
+static_assert(kReflectionFrames == OctaveReflectionState::frames);
 inline constexpr std::uint32_t kMaxFilterTaps = 512;
 
 struct AtomicStats {
@@ -314,6 +309,7 @@ struct ms_engine {
     std::vector<std::unique_ptr<mspatial::core::OctaveReflectionState>> octaveReflectionMemory;
     mspatial::core::Aligned<float> extentMemory;
     mspatial::core::Aligned<float> voiceMemory, pullMemory, busMemory, scratch, shMix, shInput, shFdlRe, shFdlIm;
+    mspatial::core::Aligned<float> octaveWork;  // Octave reflections: a block per tap and the readers' scratch.
     mspatial::core::Aligned<float> crossfadeRamp;
     mspatial::core::Aligned<std::uint32_t> ranking;
     std::uint32_t shFdlHead{};

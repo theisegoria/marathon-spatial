@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     }
     if ((block != 128 && block != 256) || sources < 1 || sources > 128 || measured < 100 || measured > 100000 ||
         (profile != "legacy" && profile != "direct" && profile != "overflow" && profile != "reflections" &&
-         profile != "octave" && profile != "stereo")) return 2;
+         profile != "octave" && profile != "stereo" && profile != "dry")) return 2;
     const std::uint32_t hrtfVoices = profile == "direct" ? sources : profile == "overflow" ? std::min(8u, sources) : 48;
     const bool octave = profile == "octave";
     const std::uint32_t taps = profile == "legacy" || profile == "reflections" || octave ? 12 : 0;

@@ -620,6 +620,7 @@ ms_status ms_engine_create(const ms_engine_desc* desc, ms_engine** engine) {
         e.buses.reset(d.max_buses);
         e.ranking.reset(d.max_sources);
         e.scratch.reset(16ull * B + kMaxFilterTaps + 64);
+        e.octaveWork.reset(OctaveReflectionState::workFloats(B));
         if (d.speakers.count > 0) {
             auto layout = std::make_unique<mspatial::core::SpeakerLayout>();
             if (!layout->build(d.speakers, d.ambisonic_order)) return MS_ERR_INVALID_ARGUMENT;
@@ -1212,20 +1213,7 @@ ms_status ms_source_set_reflections_octave(ms_engine* engine, ms_source source, 
     if (!e.octaveReflectionMemory[index]) {
         try {
             auto state = std::make_unique<OctaveReflectionState>();
-            state->history.reset(8ull * kReflectionFrames);
-            unsigned compensation = 0;
-            for (unsigned k = 0; k < 7; ++k) {
-                const float hz = std::min(62.5f * std::pow(2.f, float(k) + .5f), .45f * e.rate);
-                for (unsigned stage = 0; stage < 2; ++stage) {
-                    state->low[k][stage] = designLowpass(hz, .70710678f, e.rate);
-                    state->high[k][stage] = designHighpass(hz, .70710678f, e.rate);
-                }
-                for (unsigned j = k + 1; j < 7; ++j) {
-                    const float f = std::min(62.5f * std::pow(2.f, float(j) + .5f), .45f * e.rate);
-                    const Biquad lp = designLowpass(f, .70710678f, e.rate);
-                    state->allpass[compensation++] = {lp.a2, lp.a1, 1.f, lp.a1, lp.a2};
-                }
-            }
+            state->design(e.rate);
             e.octaveReflectionMemory[index] = std::move(state);
         } catch (...) { return MS_ERR_OUT_OF_MEMORY; }
     }

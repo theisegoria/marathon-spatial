@@ -722,110 +722,38 @@ void renderReflections(ms_engine& e, HrtfVoice& v, const SourceSnapshot& snap, c
     v.bandWrite = (v.bandWrite + B) & (kReflectionFrames - 1);
 }
 
-void renderOctaveReflections(ms_engine &e, RenderSource &source, const SourceSnapshot &snap, const float *dry, float product) {
-    auto *state = snap.octaveReflectionState;
+// Eight-band reflections, owned by the source rather than its voice: they continue through promotion and demotion. The source's state
+// renders them (OctaveReflections.hpp); this turns the published taps into its requests.
+void renderOctaveReflections(ms_engine& e, RenderSource& source, const SourceSnapshot& snap, const float* dry, float product) {
+    OctaveReflectionState* state = snap.octaveReflectionState;
     if (!state) {
         source.octaveReflections = nullptr;
         return;
     }
     if (source.octaveReflections != state) {
-        std::fill_n(state->history.data(), 8ull * kReflectionFrames, 0.f);
-        state->write = 0;
-        for (auto &tap : state->taps)
-            tap = {};
-        for (auto &pair : state->low)
-            for (auto &q : pair)
-                q.clear();
-        for (auto &pair : state->high)
-            for (auto &q : pair)
-                q.clear();
-        for (auto &q : state->allpass)
-            q.clear();
+        state->reset();
         source.octaveReflections = state;
     }
-    bool active = snap.octaveReflectionCount > 0;
-    for (const auto &tap : state->taps)
-        active = active || tap.active;
-    if (!active)
-        return;
-    const unsigned B = e.B;
-    const auto section = [](Biquad &q, float x) {
-        q.process(&x, 1);
-        return x;
-    };
-    for (unsigned t = 0; t < B; ++t) {
-        float rest = dry[t];
-        unsigned compensation = 0;
-        const unsigned at = (state->write + t) & (kReflectionFrames - 1);
-        for (unsigned k = 0; k < 7; ++k) {
-            float low = section(state->low[k][1], section(state->low[k][0], rest));
-            rest = section(state->high[k][1], section(state->high[k][0], rest));
-            for (unsigned j = k + 1; j < 7; ++j)
-                low = section(state->allpass[compensation++], low);
-            state->history[std::size_t(k) * kReflectionFrames + at] = low;
-        }
-        state->history[7ull * kReflectionFrames + at] = rest;
+    const std::uint32_t count = snap.octaveReflectionCount;
+    if (!count && !state->anyActive()) return;
+    const std::uint32_t B = e.B, order = std::min(e.desc.ambisonic_order, kReflectionOrder), channels = (order + 1) * (order + 1);
+    OctaveTapRequest requests[MS_MAX_REFLECTION_TAPS];
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const ms_reflection_tap_octave& input = snap.octaveReflections[i];
+        OctaveTapRequest& r = requests[i];
+        for (std::uint32_t b = 0; b < MS_REFLECTION_OCTAVE_BANDS; ++b) r.gain[b] = input.gain[b] * product;
+        r.delay = std::clamp(input.delay_seconds * e.rate, 1.0f, static_cast<float>(kReflectionFrames - B - 8));
+        const Vec3 world = normalized(Vec3(input.direction));
+        const Vec3 rel{dot(world, e.right), dot(world, e.up), dot(world, e.back)};
+        std::fill_n(r.encode, 16, 0.0f);
+        encodeDirection(headToAmbisonic(rotate(e.headFrom, rel)), order, r.encode);
     }
-    e.opReal += 245ull * B; // 28 crossover and 21 phase-compensation biquads.
-    const unsigned order = std::min(e.desc.ambisonic_order, kReflectionOrder), channels = (order + 1) * (order + 1);
-    const float invB = 1.f / B;
-    float *mixed = e.scratch.data();
-    for (unsigned i = 0; i < MS_MAX_REFLECTION_TAPS; ++i) {
-        auto &tap = state->taps[i];
-        const bool used = i < snap.octaveReflectionCount;
-        if (!used && !tap.active)
-            continue;
-        float target[8]{}, encode[16]{};
-        float delay = tap.delay;
-        if (used) {
-            const auto &input = snap.octaveReflections[i];
-            for (unsigned b = 0; b < 8; ++b)
-                target[b] = input.gain[b] * product;
-            delay = std::clamp(input.delay_seconds * e.rate, 1.f, float(kReflectionFrames - B - 8));
-            const Vec3 world = normalized(Vec3(input.direction));
-            const Vec3 rel{dot(world, e.right), dot(world, e.up), dot(world, e.back)};
-            encodeDirection(headToAmbisonic(rotate(e.headFrom, rel)), order, encode);
-        } else
-            std::copy_n(tap.encode, 16, encode);
-        if (!tap.active) {
-            tap.delay = delay;
-            std::copy_n(encode, 16, tap.encode);
-            std::fill_n(tap.gain, 8, 0.f);
-            tap.active = true;
-        }
-        for (unsigned t = 0; t < B; ++t) {
-            const float progress = float(t) * invB, d = tap.delay + (delay - tap.delay) * progress;
-            const float whole = std::ceil(d), fraction = whole - d;
-            const unsigned a = (state->write + t + kReflectionFrames - unsigned(whole)) & (kReflectionFrames - 1),
-                           b = (a + 1) & (kReflectionFrames - 1);
-            float sum = 0;
-            for (unsigned k = 0; k < 8; ++k) {
-                const float *line = state->history.data() + std::size_t(k) * kReflectionFrames;
-                sum += (tap.gain[k] + (target[k] - tap.gain[k]) * progress) * (line[a] + fraction * (line[b] - line[a]));
-            }
-            mixed[t] = sum;
-        }
-        float peak = 0;
-        vDSP_maxmgv(mixed, 1, &peak, B);
-        if (!finiteBlock(mixed, B) || peak > kMaxTapLevel) {
-            std::fill_n(mixed, B, 0.f);
-            std::fill_n(target, 8, 0.f);
-            e.stats.faults.fetch_add(1, std::memory_order_relaxed);
-        }
-        for (unsigned c = 0; c < channels; ++c) {
-            float *mix = e.shMix.data() + std::size_t(c) * B;
-            for (unsigned t = 0; t < B; ++t)
-                mix[t] += mixed[t] * (tap.encode[c] + (encode[c] - tap.encode[c]) * float(t) * invB);
-        }
-        tap.delay = delay;
-        std::copy_n(target, 8, tap.gain);
-        std::copy_n(encode, 16, tap.encode);
-        if (!used)
-            tap.active = false;
-        e.opReal += (24ull + channels) * B;
-    }
-    state->write = (state->write + B) & (kReflectionFrames - 1);
-    e.shActiveBlocks=mixHoldBlocks(e);
+    std::uint32_t taps = 0;
+    for (std::uint32_t i = 0; i < MS_MAX_REFLECTION_TAPS; ++i) taps += i < count || state->taps[i].active;
+    if (const std::uint32_t faults = state->render(dry, requests, count, B, channels, e.shMix.data(), e.octaveWork.data()))
+        e.stats.faults.fetch_add(faults, std::memory_order_relaxed);
+    e.opReal += (245ull + (24ull + channels) * taps) * B;  // 28 crossover and 21 phase-compensation sections, then each tap.
+    e.shActiveBlocks = mixHoldBlocks(e);
 }
 
 void renderDirect(ms_engine& e, RenderSource& s, const SourceSnapshot& snap, const float* mono, float mixFrom, float mixTo, float distance, Vec3 direction) {
