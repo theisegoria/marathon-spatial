@@ -7,6 +7,8 @@ numbers checked, not its sound or its feel.
 ## Unreleased
 
 ### Changed
+- The Studio's interface sounds are now synthesized by `apps/MarathonSpatialStudio/Scripts/interface_sounds.py` and
+  released under CC0-1.0. Cue names and lengths are unchanged. Not listened to.
 - Eight-band (octave) early reflections are restructured for throughput (`src/core/OctaveReflections.hpp`). The seven
   crossovers and their phase-compensating allpasses run as two four-lane NEON cascades, four samples per section visit, each
   lane doing the shared chain's arithmetic in its order, so the bands are bit-identical to the old one-sample-at-a-time chain;

@@ -1,0 +1,22 @@
+{
+  "script": "apps/MarathonSpatialStudio/Scripts/interface_sounds.py",
+  "folders": {
+    "apps/MarathonSpatialStudio/Resources/Sounds": ["renderComplete", "exportComplete", "calibrationStepDone", "calibrationComplete", "projectSaved", "error"]},
+  "cues": {
+    "renderComplete": {"about": "Two struck bells rising a major third", "frames": 41760, "level": -16.0, "voices": [
+      {"voice": "strike", "on": "bell", "hz": 659.26, "gain": 0.85},
+      {"voice": "strike", "on": "bell", "hz": 830.61, "at": 0.16, "ring": 1.2}]},
+    "exportComplete": {"about": "A mallet on one small tuned bar", "frames": 34080, "level": -16.5, "voices": [
+      {"voice": "strike", "on": "bar", "hz": 1046.5, "ring": 1.1}]},
+    "calibrationStepDone": {"about": "One short bell tick", "frames": 19200, "level": -17.0, "voices": [
+      {"voice": "strike", "on": "bell", "hz": 1174.66, "ring": 0.45}]},
+    "calibrationComplete": {"about": "Three struck bells rising in an arpeggio", "frames": 44640, "level": -15.8, "voices": [
+      {"voice": "strike", "on": "bell", "hz": 587.33, "gain": 0.8},
+      {"voice": "strike", "on": "bell", "hz": 739.99, "at": 0.12, "gain": 0.9},
+      {"voice": "strike", "on": "bell", "hz": 880, "at": 0.24, "ring": 1.3}]},
+    "projectSaved": {"about": "One muted marimba tap", "frames": 12960, "level": -19.3, "voices": [
+      {"voice": "strike", "on": "marimba", "hz": 523.25, "ring": 0.8}]},
+    "error": {"about": "Two muted bells falling a minor third", "frames": 31680, "level": -16.0, "voices": [
+      {"voice": "strike", "on": "bell", "hz": 523.25, "gain": 0.9, "ring": 0.5},
+      {"voice": "strike", "on": "bell", "hz": 440, "at": 0.18, "ring": 0.65}]}}
+}
